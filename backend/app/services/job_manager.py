@@ -39,11 +39,13 @@ from app.core.sentinel import DriveMonitor
 from app.database import async_session
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
 from app.models.disc_job import ContentType, DiscTitle, TitleState, start_rip_refusal
+from app.services import encode_hook
 from app.services.backup_reconcile import ReconcileOutcome, reconcile_titles
 from app.services.cleanup_service import CleanupService
 from app.services.event_broadcaster import EventBroadcaster
 from app.services.finalization_coordinator import (
     FinalizationCoordinator,
+    _encode_context,
     _library_path_for_job,
     _merge_match_details,
     _movie_conflict_strategy,
@@ -4556,7 +4558,23 @@ class JobManager:
                 titles_result = await session.execute(
                     select(DiscTitle).where(DiscTitle.job_id == job_id)
                 )
-                for t in titles_result.scalars().all():
+                _all_titles = titles_result.scalars().all()
+                # Every file this organize wrote, feature first, then extras: the TV
+                # paths run the hook for each title they file, extras included.
+                _by_basename = {
+                    Path(t.output_filename).name: t for t in _all_titles if t.output_filename
+                }
+                _encode_pending: list[tuple[str, DiscTitle | None]] = []
+                if organize_result.get("main_file"):
+                    _encode_pending.append(
+                        (
+                            str(organize_result["main_file"]),
+                            next((t for t in _all_titles if t.id == _selected_id), None),
+                        )
+                    )
+                for _src_name, _dest in extras_mapping.items():
+                    _encode_pending.append((str(_dest), _by_basename.get(_src_name)))
+                for t in _all_titles:
                     if t.state not in (
                         TitleState.COMPLETED,
                         TitleState.FAILED,
@@ -4582,6 +4600,38 @@ class JobManager:
                             organized_to=t.organized_to,
                         )
                 await session.commit()
+
+                # Encode after the title state is durable: a Blu-ray encode runs for
+                # hours and must not gate the commit (SPEC-047, mirrored from the TV
+                # paths in finalization_coordinator).
+                if _encode_pending:
+                    # Captured here, in async context: the worker thread has no loop.
+                    _encode_loop = asyncio.get_running_loop()
+                    for _path, _title in _encode_pending:
+                        try:
+                            await asyncio.to_thread(
+                                encode_hook.after_organize,
+                                _path,
+                                context=_encode_context(job, _title),
+                                loop=_encode_loop,
+                            )
+                        except Exception:  # noqa: BLE001 - the hook is fail-open
+                            logger.error(
+                                f"Job {safe_job}: encoding hook raised for {_path}",
+                                exc_info=True,
+                            )
+                    _encode_pending = []
+                    # The await above can suspend this tail for hours. If a concurrent
+                    # save already moved the job on, it owns the state now: do not
+                    # re-complete it over a stale ORGANIZING snapshot (SPEC-047).
+                    await session.refresh(job)
+                    if job.state != JobState.ORGANIZING:
+                        logger.info(
+                            f"Job {safe_job}: movie organize finished after job reached "
+                            f"{job.state.value} (concurrent save during encode await) — "
+                            f"skipping completion"
+                        )
+                        return
 
                 await state_machine.transition_to_completed(job, session)
                 logger.info(f"Job {safe_job} completed: {organize_result['main_file']}")
