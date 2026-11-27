@@ -1804,6 +1804,44 @@ class FinalizationCoordinator:
                 job.progress_percent = 100.0
                 await self._state_machine.transition_to_completed(job, session)
 
+    async def _encode_and_still_organizing(
+        self, session, job, pending: list[tuple[str, DiscTitle | None]]
+    ) -> bool:
+        """Run the post-organize encode for each filed path, then re-check the job.
+
+        The caller must already have committed the title states: a Blu-ray encode
+        runs for hours and must not gate that commit (SPEC-047). Fail-open per
+        file. Returns False when a concurrent save moved the job off ORGANIZING
+        during the await; that save owns the state, so the caller must not
+        complete the job over a stale snapshot (SPEC-047 guard).
+        """
+        if not pending:
+            return True
+        # Captured here, in async context: the worker thread has no loop.
+        _encode_loop = asyncio.get_running_loop()
+        for _path, _title in pending:
+            try:
+                await asyncio.to_thread(
+                    encode_hook.after_organize,
+                    _path,
+                    context=_encode_context(job, _title),
+                    loop=_encode_loop,
+                )
+            except Exception:  # noqa: BLE001 - the hook is fail-open
+                logger.error(
+                    f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
+                    exc_info=True,
+                )
+        await session.refresh(job)
+        if job.state != JobState.ORGANIZING:
+            logger.info(
+                f"Job {sanitize_log_value(job.id)}: movie organize finished after job "
+                f"reached {job.state.value} (concurrent save during encode await) — "
+                f"skipping completion"
+            )
+            return False
+        return True
+
     async def apply_review(
         self,
         job_id: int,
@@ -2063,6 +2101,36 @@ class FinalizationCoordinator:
                             job.progress_percent = 100.0
                             job.error_message = None
                             job.final_path = str(org_result["main_file"])
+
+                            # Every file this organize wrote, feature first, then
+                            # extras, as in _finalize_ripped_movie (SPEC-049/050).
+                            _all_titles = (
+                                (
+                                    await session.execute(
+                                        select(DiscTitle).where(DiscTitle.job_id == job_id)
+                                    )
+                                )
+                                .scalars()
+                                .all()
+                            )
+                            _by_basename = {
+                                Path(t.output_filename).name: t
+                                for t in _all_titles
+                                if t.output_filename
+                            }
+                            _encode_pending: list[tuple[str, DiscTitle | None]] = [
+                                (str(org_result["main_file"]), title)
+                            ]
+                            for _src_name, _dest in extras_mapping.items():
+                                _encode_pending.append((str(_dest), _by_basename.get(_src_name)))
+                            # Title state durable before the hours-long encode.
+                            session.add(job)
+                            await session.commit()
+                            if not await self._encode_and_still_organizing(
+                                session, job, _encode_pending
+                            ):
+                                return
+
                             await self._state_machine.transition_to_completed(job, session)
                             logger.info(f"Organized movie: {org_result['main_file']}")
                         elif org_result.get("error_code") == "FILE_EXISTS":
@@ -2177,10 +2245,13 @@ class FinalizationCoordinator:
                 result = {"success": False, "extras_dir": None, "moved": {}, "error": str(e)}
 
             moved = result.get("moved") or {}
+            # Only destinations whose move landed: a failed move is never encoded.
+            _encode_pending: list[tuple[str, DiscTitle | None]] = []
             for t in titles:
                 dest = moved.get(str(Path(t.output_filename)))
                 if dest is None:
                     continue
+                _encode_pending.append((str(dest), t))
                 t.state = TitleState.COMPLETED
                 t.is_extra = True
                 t.is_selected = False
@@ -2207,6 +2278,12 @@ class FinalizationCoordinator:
             job.final_path = str(result["extras_dir"])
             job.progress_percent = 100.0
             job.error_message = None
+            # Title states durable first; complete only after the encodes return,
+            # so the curator never sees a COMPLETED job over an un-encoded file.
+            session.add(job)
+            await session.commit()
+            if not await self._encode_and_still_organizing(session, job, _encode_pending):
+                return len(moved)
             await self._state_machine.transition_to_completed(job, session)
             logger.info(f"Filed {len(moved)} title(s) as extras in {result['extras_dir']}")
             return len(moved)
@@ -2570,8 +2647,9 @@ class FinalizationCoordinator:
         ``decisions`` is a list of ``{"title_id", "episode_code", "edition"}``
         dicts. For TV, every decision is recorded first, then the job is
         finalized once — so bulk "mark as extra" organizes without FILE_EXISTS
-        collisions. Movies stay single-title: each decision runs the proven
-        ``apply_review`` path.
+        collisions. Movies stay single-title: exactly one decision, run through
+        the proven ``apply_review`` path; a movie batch of more than one raises
+        ``ValueError`` (SPEC-050).
         """
         # An empty batch is a no-op — never let it sweep an already-resolved
         # disc into finalization.
@@ -2617,9 +2695,21 @@ class FinalizationCoordinator:
                 await self._finalize_tv_if_resolved(session, job)
                 return
 
-        # Movies are single-title selection: apply via the proven single-title
-        # path, stopping once the job leaves review — the first accepted version
-        # finalizes the job, so later decisions would run on a non-review job.
+        # Movies are single-title selection. The first non-discard decision makes
+        # its title the feature and finalizes the job, so every decision after it
+        # used to be dropped without a word, which is how an "extras, skip the
+        # feature" batch filed an extra as the movie and lost the rest (SPEC-050).
+        # Refuse loudly instead; the review page only ever sends one movie
+        # decision, through POST /review.
+        if len(decisions) > 1:
+            raise ValueError(
+                "Movie review is single-title: send one decision per request. "
+                "To file extras without a feature, discard the feature title(s) and "
+                "use POST /api/jobs/{id}/review/file-as-extras."
+            )
+
+        # Apply via the proven single-title path, stopping once the job leaves
+        # review.
         for decision in decisions:
             async with async_session() as session:
                 current = await session.get(DiscJob, job_id)
