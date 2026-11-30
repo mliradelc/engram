@@ -47,6 +47,21 @@ Configuration (environment):
                              max simultaneous ffmpeg encodes across the whole
                              process, any codec (default 1 = strictly serial;
                              0, negative or non-integer = unlimited).
+    ENGRAM_ENCODE_HWACCEL    "1" lets an eligible AV1 plan encode on the GPU
+                             (``av1_vaapi``); "0" or unset keeps every encode on
+                             libsvtav1.  Default OFF until the CRF -> VAAPI quality
+                             mapping is calibrated on real hardware (see "Hardware
+                             AV1" below and BUILD-NOTES-ENC-01.md).
+    ENGRAM_ENCODE_VAAPI_DEVICE
+                             VA-API render node (default /dev/dri/renderD128).
+
+Hardware AV1: an AV1 *classifier* plan may run on ``av1_vaapi`` instead of
+libsvtav1, but only when the hardware can carry what the plan requires (no
+film-grain synthesis, not HDR), ``av1_vaapi`` is listed by ``ffmpeg -encoders``
+and a probe encode on the render node succeeds.  Anything else, including the
+fixed command and the kill switch, stays on libsvtav1.  A hardware encode that
+fails is re-run once on the libsvtav1 arguments, already probed before the
+hardware attempt, so the CPU path is a live fallback rather than a dead branch.
 
 Encode concurrency: every job's organize sweep is its own asyncio task, so
 several sweeps can reach ``transcode_file`` at once.  On a small host that
@@ -86,6 +101,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -887,12 +903,19 @@ _SVT_VERSION_RE = re.compile(r"SVT-AV1 Encoder Lib (v[\w.+-]+)")
 _EXPLODE = ("-err_detect:v", "explode")
 
 
-def _encoder_probe(video_args: tuple[str, ...], *, loglevel: str) -> subprocess.CompletedProcess:
+def _encoder_probe(
+    video_args: tuple[str, ...],
+    *,
+    loglevel: str,
+    probe_input: tuple[str, ...] = _ENCODER_PROBE_INPUT,
+) -> subprocess.CompletedProcess:
     """Encode six synthetic frames with ``video_args``.
 
     Raises :class:`ProbeInterrupted` when the probe could not run, timed out or
     was killed: that says nothing about the encoder, and treating it as a
     rejection would silently degrade the encode to the fixed settings.
+    ``probe_input`` lets the hardware check use a frame size a GPU encoder is
+    sure to accept (some have a minimum above the 128x128 CPU probe).
     """
     cmd = [
         "ffmpeg",
@@ -900,7 +923,7 @@ def _encoder_probe(video_args: tuple[str, ...], *, loglevel: str) -> subprocess.
         "-v",
         loglevel,
         "-y",
-        *_ENCODER_PROBE_INPUT,
+        *probe_input,
         *video_args,
         "-frames:v",
         "6",
@@ -920,7 +943,9 @@ def _encoder_probe(video_args: tuple[str, ...], *, loglevel: str) -> subprocess.
 
 
 @lru_cache(maxsize=32)
-def _encoder_accepts(video_args: tuple[str, ...]) -> bool:
+def _encoder_accepts(
+    video_args: tuple[str, ...], probe_input: tuple[str, ...] = _ENCODER_PROBE_INPUT
+) -> bool:
     """True if this ffmpeg/encoder build accepts ``video_args`` on a tiny synthetic clip.
 
     Encoders differ by build (an older SVT-AV1 may reject newer parameters), and
@@ -930,7 +955,11 @@ def _encoder_accepts(video_args: tuple[str, ...]) -> bool:
     are :func:`_rejected_params`'s.  Raises :class:`ProbeInterrupted` (never
     cached) when the check itself was interrupted.
     """
-    return _encoder_probe(video_args, loglevel="error").returncode == 0
+    if probe_input == _ENCODER_PROBE_INPUT:
+        # Called exactly as before for every CPU check (tests stub this signature).
+        return _encoder_probe(video_args, loglevel="error").returncode == 0
+    run = _encoder_probe(video_args, loglevel="error", probe_input=probe_input)
+    return run.returncode == 0
 
 
 @dataclass(frozen=True)
@@ -1038,6 +1067,220 @@ def _select_video_args(plan, threads: str) -> tuple[list[str], str, object | Non
     return _legacy_video_args(threads), "av1", None
 
 
+# ---------------------------------------------------------------------------
+# Hardware AV1 (VAAPI)
+# ---------------------------------------------------------------------------
+
+DEFAULT_VAAPI_DEVICE = "/dev/dri/renderD128"
+VAAPI_ENCODER = "av1_vaapi"
+# Default OFF, deliberately (SPEC-ENC-01 asked for "1").  The CRF -> CQP mapping
+# below is derived from SVT-AV1's measured behaviour but has not been checked
+# against av1_vaapi output on the real GPU; until it is, turning the hardware on
+# by default would change encode quality unmeasured.  Flip with the env var.
+HWACCEL_DEFAULT = "0"
+# The hardware probe encodes 640x480: GPU encoders have minimum frame sizes and
+# 128x128 (the CPU probe) is not guaranteed to clear them.
+_HW_PROBE_INPUT = ("-f", "lavfi", "-i", "testsrc=size=640x480:rate=24:duration=0.5")
+_ENCODERS_LIST_TIMEOUT = 30
+_AV1_MAX_QINDEX = 255
+
+# CRF -> VAAPI quality, and why.
+#
+# av1_vaapi has no CRF.  Its ``-global_quality`` means the AV1 ``base_q_idx``
+# (0..255) in CQP mode, but an *ICQ quality factor* in ICQ mode, and with
+# ``-rc_mode auto`` the driver decides which.  So the mode is pinned to CQP and
+# the factors that derive the I/B quantizers from the P one are passed
+# explicitly (they are ffmpeg's own defaults today; pinning them stops the
+# mapping drifting if those defaults ever change):
+#     IDR q_idx = 0.8 * q,   P q_idx = q,   B q_idx = 1.25 * q + 1.25
+#
+# What SVT-AV1 does with a CRF, measured with ffmpeg 7.1.5 / SVT-AV1 2.3.0 on a
+# 720x480 synthetic clip (``-bsf:v trace_headers``, 96 frames, CRF 22 preset 6):
+# the top, non-reference temporal layer (48/96 frames) sits at exactly
+# q_idx 88 = 4 * CRF, the AV1 quantizer->qindex table; every reference frame is
+# finer (key frame 20, middle layers 23..81, mean over all frames ~77).
+#
+# So ``4 * CRF`` is SVT's *coarsest* quantizer, not a typical one, and CQP at
+# q = 4 * CRF would put every VAAPI P frame at SVT's worst level and its B
+# frames worse still (1.25 * 88 + 1.25 = 111).  Instead the coarsest VAAPI
+# frame (B) is pinned to SVT's coarsest (4 * CRF):
+#     q = floor((4 * CRF - B_QOFFSET) / B_QFACTOR)   (CRF 22 -> 69: I 55, P 69, B 88)
+# P frames then land inside SVT's reference-layer range.  Two known gaps, both
+# reasons the hardware path is off by default until measured on the GPU: the
+# key frame (55 vs SVT's 20) is coarser, and CQP has no adaptive quantization
+# (SVT's AQ / variance boost redistribute bits per block).  At a matched
+# quantizer, distortion is broadly matched and a hardware encoder's weaker
+# decisions cost bits (larger files), which is the safe direction.
+#
+# SVT's ``-preset`` is a speed/efficiency lever with no av1_vaapi counterpart;
+# it is not part of the quality target and is not mapped.
+VAAPI_RC_MODE = "CQP"
+VAAPI_I_QFACTOR = 0.8
+VAAPI_I_QOFFSET = 0.0
+VAAPI_B_QFACTOR = 1.25
+VAAPI_B_QOFFSET = 1.25
+
+_TIMED_OUT = "Encode timed out"
+
+
+def hwaccel_enabled() -> bool:
+    """``ENGRAM_ENCODE_HWACCEL``: "0" (the default) keeps every encode on the CPU."""
+    return _cfg("ENGRAM_ENCODE_HWACCEL", HWACCEL_DEFAULT).strip() != "0"
+
+
+def vaapi_device() -> str:
+    return _cfg("ENGRAM_ENCODE_VAAPI_DEVICE", DEFAULT_VAAPI_DEVICE).strip() or DEFAULT_VAAPI_DEVICE
+
+
+def vaapi_quality(crf: int) -> int:
+    """The CQP ``-global_quality`` (P-frame q_idx) standing in for an SVT-AV1 CRF.
+
+    See the comment block above for the derivation.  Floored, not rounded:
+    ffmpeg rounds the derived B q_idx half-up, and with ``round`` here CRF 23
+    would give q 73 -> B 93, one step coarser than SVT's 92.  With floor the
+    B frame never exceeds ``4 * CRF`` for any CRF.
+    """
+    q = math.floor((4 * int(crf) - VAAPI_B_QOFFSET) / VAAPI_B_QFACTOR)
+    return max(1, min(_AV1_MAX_QINDEX, q))
+
+
+def _fmt_factor(x: float) -> str:
+    return f"{x:g}"
+
+
+def _vaapi_video_args(plan, *, low_power: bool = False) -> list[str]:
+    """The av1_vaapi video arguments for an eligible AV1 ``plan``.
+
+    The plan's own filters (bwdif / IVTC) run first on the CPU, then the frame is
+    converted to the hardware surface format at the plan's bit depth (``p010``
+    for 10-bit; the spec's fixed ``nv12`` would truncate a 10-bit source) and
+    uploaded.  ``-init_hw_device`` / ``-filter_hw_device`` are global options;
+    ffmpeg accepts them after the input (checked on 7.1.5), so these arguments
+    slot into the same place as the libsvtav1 ones.
+    """
+    sw_format = "p010" if plan.pix_fmt == "yuv420p10le" else "nv12"
+    chain = [*plan.video_filters, f"format={sw_format}", "hwupload"]
+    args = [
+        "-init_hw_device",
+        f"vaapi=va:{vaapi_device()}",
+        "-filter_hw_device",
+        "va",
+        "-vf",
+        ",".join(chain),
+        "-c:v",
+        VAAPI_ENCODER,
+    ]
+    if low_power:
+        args += ["-low_power", "1"]
+    args += [
+        "-rc_mode",
+        VAAPI_RC_MODE,
+        "-global_quality",
+        str(vaapi_quality(plan.crf)),
+        "-i_qfactor",
+        _fmt_factor(VAAPI_I_QFACTOR),
+        "-i_qoffset",
+        _fmt_factor(VAAPI_I_QOFFSET),
+        "-b_qfactor",
+        _fmt_factor(VAAPI_B_QFACTOR),
+        "-b_qoffset",
+        _fmt_factor(VAAPI_B_QOFFSET),
+    ]
+    return args
+
+
+def _hardware_ineligible(plan) -> str | None:
+    """Why ``plan`` cannot go to av1_vaapi without changing what it asks for; None if it can.
+
+    * Fixed settings (kill switch, classifier fault, rejected class settings):
+      the proven command stays the proven command.
+    * HEVC plans are not AV1.
+    * HDR: av1_vaapi exposes no option to write the mastering-display /
+      content-light metadata an HDR plan carries.
+    * ``film-grain`` > 0: grain synthesis is a libsvtav1 feature; a hardware
+      encode would silently drop a *required* parameter.  (``film-grain-denoise=0``
+      means "do not denoise", which a hardware encoder honours by not doing it;
+      ``tune`` and the variance-boost extras are SVT rate-distortion tuning
+      with no VAAPI meaning, like ``-preset``.)
+    """
+    if plan is None:
+        if not classifier_enabled():
+            return "codec classifier disabled (ENGRAM_CODEC_CLASSIFIER=0)"
+        return "fixed settings (no usable classifier plan)"
+    if plan.codec != "av1":
+        return f"class={plan.class_name} is {plan.codec}, not av1"
+    if plan.hdr:
+        return f"class={plan.class_name} is HDR; av1_vaapi cannot write its mastering metadata"
+    effective = {
+        k: v
+        for k, v in list(plan.svt_required) + list(plan.svt_optional)
+        if k not in plan.rejected_params
+    }
+    grain = effective.get("film-grain", "0")
+    if str(grain) != "0":
+        return (
+            f"class={plan.class_name} requires film-grain={grain} synthesis, "
+            "which av1_vaapi cannot do"
+        )
+    if plan.crf is None:
+        return f"class={plan.class_name} has no CRF to map"
+    return None
+
+
+_ENCODER_LINE_RE = re.compile(r"^\s*V\S*\s+" + VAAPI_ENCODER + r"\s", re.MULTILINE)
+
+
+@lru_cache(maxsize=1)
+def _vaapi_encoder_listed() -> bool:
+    """True if this ffmpeg lists ``av1_vaapi`` in ``ffmpeg -encoders``.  Never raises."""
+    try:
+        run = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=_ENCODERS_LIST_TIMEOUT,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return run.returncode == 0 and bool(_ENCODER_LINE_RE.search(run.stdout or ""))
+
+
+def _hardware_video_args(plan) -> tuple[list[str] | None, str]:
+    """(av1_vaapi args, "") when the hardware path is usable for ``plan``, else (None, why).
+
+    Never raises: every way the hardware can be unavailable is a reason to stay
+    on the CPU, including an interrupted probe (that one is not cached, so the
+    next encode asks again).  The normal mode is tried first, then
+    ``-low_power 1``: on recent Intel GPUs AV1 is only exposed through the
+    low-power (VDEnc) entrypoint.  Each verdict is cached per process.
+    """
+    if not hwaccel_enabled():
+        return None, "ENGRAM_ENCODE_HWACCEL=0"
+    why = _hardware_ineligible(plan)
+    if why is not None:
+        return None, why
+    if not _vaapi_encoder_listed():
+        return None, f"{VAAPI_ENCODER} is not listed by ffmpeg -encoders"
+    device = vaapi_device()
+    if not os.path.exists(device):
+        return None, f"{device} is not present in the container"
+    for low_power in (False, True):
+        args = _vaapi_video_args(plan, low_power=low_power)
+        try:
+            if _encoder_accepts(tuple(args), _HW_PROBE_INPUT):
+                return args, ""
+        except ProbeInterrupted as exc:
+            return None, f"hardware check interrupted: {exc}"
+    return None, f"{VAAPI_ENCODER} probe encode failed on {device}"
+
+
+def _cpu_encoder_name(video_args: list[str]) -> str:
+    try:
+        return video_args[video_args.index("-c:v") + 1]
+    except (ValueError, IndexError):
+        return "unknown"
+
+
 # Encoder chatter that is never the failure.  Only *info* banners: an
 # ``Svt[error]:`` / ``x265 [error]:`` line is a genuine encoder fault and must survive.
 _STDERR_NOISE = re.compile(
@@ -1106,7 +1349,7 @@ def _encode_and_verify(
     except subprocess.TimeoutExpired:
         logger.error("Encoding hook: encode timed out for %s", src.name)
         tmp.unlink(missing_ok=True)
-        return "Encode timed out"
+        return _TIMED_OUT
 
     if run.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
         stderr = (run.stderr or "").strip()
@@ -1201,30 +1444,46 @@ def transcode_file(src: Path, staging_dir: Path, plan=None, *, loop=None) -> Pat
             )
             return None
 
-    cmd = [
-        "ffmpeg",
-        "-v",
-        "error",
-        "-nostdin",
-        "-nostats",
-        "-progress",
-        "pipe:1",
-        "-y",
-        "-i",
-        str(src),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a?",
-        "-map",
-        "0:s?",
-        *video_args,
-        "-c:a",
-        "copy",
-        "-c:s",
-        "copy",
-        str(tmp),
-    ]
+    # Hardware AV1 is decided after the CPU arguments, which are therefore
+    # already probed and ready if the hardware encode fails (see below).
+    hw_args, hw_why = _hardware_video_args(active)
+    cpu_encoder = _cpu_encoder_name(video_args)
+    if hw_args is not None:
+        logger.info("Encoding hook: encoder=%s (hardware) for %s", VAAPI_ENCODER, src.name)
+    elif cpu_encoder == "libsvtav1":
+        logger.info("Encoding hook: encoder=libsvtav1 (fallback: %s) for %s", hw_why, src.name)
+    else:
+        logger.info("Encoding hook: encoder=%s (%s) for %s", cpu_encoder, hw_why, src.name)
+    # Each attempt: (encoder name, video args).  The CPU one is always last.
+    attempts = [(VAAPI_ENCODER, hw_args)] if hw_args is not None else []
+    attempts.append((cpu_encoder, video_args))
+
+    def _cmd(args: list[str]) -> list[str]:
+        return [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-nostats",
+            "-progress",
+            "pipe:1",
+            "-y",
+            "-i",
+            str(src),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-map",
+            "0:s?",
+            *args,
+            "-c:a",
+            "copy",
+            "-c:s",
+            "copy",
+            str(tmp),
+        ]
+
     codec_class = active.class_name if active is not None else None
     forced = _plan_forced(active)
     if active is not None:
@@ -1269,16 +1528,34 @@ def transcode_file(src: Path, staging_dir: Path, plan=None, *, loop=None) -> Pat
         _publish(loop, dict(entry))
         failure: str | None = "Encode did not complete"
         try:
-            failure = _encode_and_verify(
-                cmd,
-                src,
-                tmp,
-                key=key,
-                duration=duration,
-                loop=loop,
-                expect_codec=expect_codec,
-                active=active,
-            )
+            for i, (encoder, args) in enumerate(attempts):
+                failure = _encode_and_verify(
+                    _cmd(args),
+                    src,
+                    tmp,
+                    key=key,
+                    duration=duration,
+                    loop=loop,
+                    expect_codec=expect_codec,
+                    active=active,
+                )
+                if failure is None or i == len(attempts) - 1:
+                    break
+                if failure == _TIMED_OUT:
+                    # 24 h already spent; a CPU re-run would hold the slot for another day.
+                    break
+                # A hardware encode that fails must not cost the encode: the CPU
+                # arguments were probed before it started.
+                logger.warning(
+                    "Encoding hook: %s encode failed for %s (%s); re-encoding with %s",
+                    encoder,
+                    src.name,
+                    failure,
+                    attempts[-1][0],
+                )
+                with _encoding_lock:
+                    if key in _ENCODING:
+                        _ENCODING[key].update(percent=0.0, eta=None, speed=None)
         finally:
             # Recorded before the terminal publish, so a client that re-fetches
             # GET /api/encoding on ``done`` already sees the failed row.

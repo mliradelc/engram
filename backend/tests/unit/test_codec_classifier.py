@@ -578,6 +578,8 @@ def hook(monkeypatch, tmp_path):
     monkeypatch.setenv("ENGRAM_ENCODE_HOOK", "1")
     monkeypatch.setenv("ENGRAM_ENCODE_STAGING", str(tmp_path / "stage"))
     monkeypatch.delenv("ENGRAM_CODEC_CLASSIFIER", raising=False)
+    # These tests pin libsvtav1/libx265 commands; the GPU path has its own file.
+    monkeypatch.delenv("ENGRAM_ENCODE_HWACCEL", raising=False)
     # The fixture source stands in for a rip in Engram's staging root; the hook
     # refuses anything outside ``_DOMAIN_ROOTS``.
     monkeypatch.setattr(encode_hook, "_DOMAIN_ROOTS", (str(tmp_path),))

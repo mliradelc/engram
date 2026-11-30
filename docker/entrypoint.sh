@@ -54,16 +54,53 @@ if [ -n "${MAKEMKV_APP_KEY:-}" ]; then
     chown "${PUID}:${PGID}" "${SETTINGS}"
 fi
 
-# 5. Optical-drive access: the host's /dev/sr0 group GID varies, so add the
-#    runtime user to whatever group owns the device node.
-if [ -e /dev/sr0 ]; then
-    SR_GID="$(stat -c '%g' /dev/sr0)"
-    if [ "${SR_GID}" != "0" ]; then
-        if ! getent group "${SR_GID}" >/dev/null 2>&1; then
-            groupadd -g "${SR_GID}" optical
+# 5. Device access.  `gosu <name>` rebuilds the supplementary groups from
+#    /etc/group, so any GID the container was started with (compose
+#    `group_add`) is DROPPED at the privilege drop unless the runtime user is a
+#    member of it in /etc/group.  So: (a) re-grant every supplementary GID the
+#    entrypoint itself holds (that is what `group_add` gave it), and (b) grant
+#    the owning group of each optical drive and each GPU render node, whatever
+#    their host GIDs are.  This used to cover /dev/sr0 only.
+grant_gid() {
+    local gid="$1" fallback_name="$2" group
+    [ -n "${gid}" ] && [ "${gid}" != "0" ] || return 0
+    if ! getent group "${gid}" >/dev/null 2>&1; then
+        # The name is cosmetic; suffix the GID so two unknown GIDs never collide.
+        groupadd -g "${gid}" "${fallback_name}-${gid}"
+    fi
+    group="$(getent group "${gid}" | cut -d: -f1)"
+    usermod -aG "${group}" "${USER_NAME}"
+}
+for gid in $(id -G); do
+    grant_gid "${gid}" "hostgrp"
+done
+for dev in /dev/sr[0-9]* /dev/dri/renderD[0-9]* /dev/dri/card[0-9]*; do
+    [ -e "${dev}" ] || continue
+    case "${dev}" in
+        /dev/sr*) name=optical ;;
+        *) name=render ;;
+    esac
+    grant_gid "$(stat -c '%g' "${dev}")" "${name}"
+done
+
+# 5b. VA-API smoke check, logged and never fatal: a broken GPU stack shows up at
+#     container start instead of at the first encode.  The encode hook still
+#     probes for itself and falls back to libsvtav1.
+VAAPI_DEVICE="${ENGRAM_ENCODE_VAAPI_DEVICE:-/dev/dri/renderD128}"
+if [ -e "${VAAPI_DEVICE}" ]; then
+    if VAINFO_OUT="$(gosu "${USER_NAME}" vainfo --display drm --device "${VAAPI_DEVICE}" 2>&1)"; then
+        # Here-strings, not `echo | grep -q`: under pipefail an early-exiting
+        # grep -q can SIGPIPE the echo and turn a match into a failure.
+        grep -m1 -E 'Driver version' <<<"${VAINFO_OUT}" >&2 || true
+        if grep -qE 'VAProfileAV1Profile0[[:space:]]*:[[:space:]]*VAEntrypointEncSlice' \
+            <<<"${VAINFO_OUT}"; then
+            echo "VA-API: AV1 hardware encode available on ${VAAPI_DEVICE}." >&2
+        else
+            echo "VA-API: ${VAAPI_DEVICE} has no AV1 encode entrypoint; AV1 encodes use libsvtav1." >&2
         fi
-        SR_GROUP="$(getent group "${SR_GID}" | cut -d: -f1)"
-        usermod -aG "${SR_GROUP}" "${USER_NAME}"
+    else
+        echo "VA-API: vainfo failed on ${VAAPI_DEVICE}; AV1 encodes use libsvtav1:" >&2
+        tail -n 3 <<<"${VAINFO_OUT}" >&2
     fi
 fi
 
