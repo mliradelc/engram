@@ -56,18 +56,25 @@ ARG INTEL_MEDIA_DRIVER
 # gosu (privilege drop). The toolchain inflates the image but is the cost of
 # keeping MakeMKV out of the published layers.
 # VA-API: --no-install-recommends means ffmpeg pulls libva but NO driver (that
-# is why the bookworm image had no iHD_drv_video.so), so the driver, libva and
-# vainfo are named explicitly.
-RUN case "${INTEL_MEDIA_DRIVER}" in \
-        *-non-free) sed -i 's/^Components: main$/Components: main non-free non-free-firmware/' \
-                        /etc/apt/sources.list.d/debian.sources ;; \
-    esac \
-    && apt-get update && apt-get install -y --no-install-recommends \
+# is why the bookworm image had no iHD_drv_video.so), so libva and vainfo are
+# named explicitly.
+#
+# iHD driver: Debian trixie ships only 25.2.3, whose init FAILS on the Wildcat
+# Lake iGPU (va_openDriver() returns 1). Measured working: Ubuntu resolute's
+# intel-media-va-driver-non-free 26.1.2+ds1-1 (va_openDriver() returns 0,
+# VAProfileAV1Profile0 : VAEntrypointEncSlice present, real av1_vaapi encode
+# produces a valid 1920x1080 av1 stream). Install ONLY its iHD_drv_video.so —
+# do not add Ubuntu apt sources or replace Debian's userspace libva: the .so
+# resolves cleanly against trixie's libva 2.22.0 with no missing libraries.
+# Pinned by URL + SHA512 from `apt-get download --print-uris` on the CT100 host.
+ARG IHD_DEB_URL=http://archive.ubuntu.com/ubuntu/pool/multiverse/i/intel-media-driver-non-free/intel-media-va-driver-non-free_26.1.2%2bds1-1_amd64.deb
+ARG IHD_DEB_SHA512=2539462eee80c268f5faa6d1b4d062b8a28996878dfa41f97878fe67ab1be88baed6476799882eb95c8ad06fc84f6b10525f6b668faaff5e4938fde6f4d57175
+RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libva2 \
         libva-drm2 \
-        "${INTEL_MEDIA_DRIVER}" \
         vainfo \
+        dpkg-dev \
         libsndfile1 \
         util-linux \
         eject \
@@ -82,6 +89,18 @@ RUN case "${INTEL_MEDIA_DRIVER}" in \
         libavcodec-dev \
         zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# Install the pinned Ubuntu iHD 26.1.2 driver (see rationale above). dpkg-deb
+# extracts without registering a package, so Debian's apt state stays clean and
+# no Ubuntu libraries leak into the image. SHA512 pins the exact binary.
+RUN set -eu; \
+    curl -fsSL "$IHD_DEB_URL" -o /tmp/iHD.deb; \
+    echo "$IHD_DEB_SHA512  /tmp/iHD.deb" | sha512sum -c -; \
+    dpkg-deb -x /tmp/iHD.deb /tmp/iHDpkg; \
+    drv=/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so; \
+    test -f /tmp/iHDpkg"$drv"; \
+    install -m 0644 /tmp/iHDpkg"$drv" "$drv"; \
+    rm -rf /tmp/iHD.deb /tmp/iHDpkg
 
 # Build-time VA-API smoke check.  No GPU exists during `docker build`, so vainfo
 # cannot enumerate a device here; what CAN break at build time is checked:
