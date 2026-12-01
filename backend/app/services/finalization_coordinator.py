@@ -61,6 +61,31 @@ def _encode_context(job, disc_title) -> dict | None:
         return None
 
 
+def _movie_encode_targets(
+    job, feature, main_file, extras_mapping, titles
+) -> dict[str, dict | None]:
+    """Every video a movie organize reported as filed, mapped to its encode context.
+
+    Keyed by path so one file is queued once; the feature comes first. Built only
+    from what the organizer *reported* (``main_file`` and ``extras_mapping``), never
+    from a title's ``output_filename``, which may name a rip deleted before filing.
+    An extra keeps its own title's context when a row matches its source name;
+    one the organizer's folder scan swept in with no row borrows the feature's.
+    Either way the hint says ``is_extra``.
+    """
+    targets: dict[str, dict | None] = {}
+    if main_file:
+        targets[str(main_file)] = _encode_context(job, feature)
+    by_name = {Path(t.output_filename).name: t for t in titles if t.output_filename}
+    for name, dest in (extras_mapping or {}).items():
+        if not dest or str(dest) in targets:
+            continue
+        row = by_name.get(name)
+        context = _encode_context(job, row if row is not None else feature)
+        targets[str(dest)] = {**(context or {}), "is_extra": True}
+    return targets
+
+
 _MATCHER_REFUSAL_CODES = {REFERENCES_UNREADABLE_ERROR_CODE, AUDIO_LANGUAGE_ERROR_CODE}
 
 
@@ -2025,6 +2050,25 @@ class FinalizationCoordinator:
                             job.progress_percent = 100.0
                             job.error_message = None
                             job.final_path = str(org_result["main_file"])
+                            _encode_targets = _movie_encode_targets(
+                                job,
+                                title,
+                                org_result.get("main_file"),
+                                extras_mapping,
+                                [title, *kept_extras],
+                            )
+                            await session.commit()
+                            # Encode after the state is durable, as the TV paths do: a
+                            # long encode must not gate the commit.
+                            for _encode_path, _encode_ctx in _encode_targets.items():
+                                # Captured here, in async context: the worker thread has no loop.
+                                _encode_loop = asyncio.get_running_loop()
+                                await asyncio.to_thread(
+                                    encode_hook.after_organize,
+                                    _encode_path,
+                                    context=_encode_ctx,
+                                    loop=_encode_loop,
+                                )
                             await self._state_machine.transition_to_completed(job, session)
                             logger.info(f"Organized movie: {org_result['main_file']}")
                         elif org_result.get("error_code") == "FILE_EXISTS":
@@ -2150,7 +2194,29 @@ class FinalizationCoordinator:
                     is_extra=True,
                 )
 
+            # Every file the organizer reports in `moved` was filed, even inside a failed
+            # result (a later extra's move failed after earlier ones landed).
+            _encode_targets: dict[str, dict | None] = {}
+            for t in titles:
+                dest = moved.get(str(Path(t.output_filename)))
+                if dest:
+                    _encode_targets.setdefault(str(dest), _encode_context(job, t))
+            for dest in moved.values():
+                if dest:
+                    _encode_targets.setdefault(str(dest), {"is_extra": True})
+
             if not result["success"]:
+                await session.commit()
+                # The moved titles are durable before their encode is queued.
+                for _encode_path, _encode_ctx in _encode_targets.items():
+                    # Captured here, in async context: the worker thread has no loop.
+                    _encode_loop = asyncio.get_running_loop()
+                    await asyncio.to_thread(
+                        encode_hook.after_organize,
+                        _encode_path,
+                        context=_encode_ctx,
+                        loop=_encode_loop,
+                    )
                 await self._state_machine.transition_to_failed(
                     job, session, error_message=result["error"]
                 )
@@ -2160,6 +2226,17 @@ class FinalizationCoordinator:
             job.final_path = str(result["extras_dir"])
             job.progress_percent = 100.0
             job.error_message = None
+            await session.commit()
+            # Encode after the state is durable, as the TV paths do.
+            for _encode_path, _encode_ctx in _encode_targets.items():
+                # Captured here, in async context: the worker thread has no loop.
+                _encode_loop = asyncio.get_running_loop()
+                await asyncio.to_thread(
+                    encode_hook.after_organize,
+                    _encode_path,
+                    context=_encode_ctx,
+                    loop=_encode_loop,
+                )
             await self._state_machine.transition_to_completed(job, session)
             logger.info(f"Filed {len(moved)} title(s) as extras in {result['extras_dir']}")
             return len(moved)

@@ -39,6 +39,7 @@ from app.core.sentinel import DriveMonitor
 from app.database import async_session
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
 from app.models.disc_job import ContentType, DiscTitle, TitleState, start_rip_refusal
+from app.services import encode_hook
 from app.services.backup_reconcile import ReconcileOutcome, reconcile_titles
 from app.services.cleanup_service import CleanupService
 from app.services.event_broadcaster import EventBroadcaster
@@ -47,6 +48,7 @@ from app.services.finalization_coordinator import (
     _library_path_for_job,
     _merge_match_details,
     _movie_conflict_strategy,
+    _movie_encode_targets,
 )
 from app.services.identification_coordinator import (
     NO_TITLE_REVIEW_REASON,
@@ -4518,7 +4520,9 @@ class JobManager:
                 titles_result = await session.execute(
                     select(DiscTitle).where(DiscTitle.job_id == job_id)
                 )
-                for t in titles_result.scalars().all():
+                _all_titles = list(titles_result.scalars().all())
+                _feature = None
+                for t in _all_titles:
                     if t.state not in (
                         TitleState.COMPLETED,
                         TitleState.FAILED,
@@ -4533,6 +4537,8 @@ class JobManager:
                             t.is_extra = True
                         elif _selected_id is None or t.id == _selected_id:
                             t.organized_to = str(organize_result.get("main_file") or "")
+                            if _feature is None:
+                                _feature = t
                         # Anything else was not moved: it must not be recorded as
                         # having been filed at the feature's path (#814).
                         session.add(t)
@@ -4543,7 +4549,27 @@ class JobManager:
                             organized_from=t.organized_from,
                             organized_to=t.organized_to,
                         )
+                if _feature is None and _selected_id is not None:
+                    _feature = next((t for t in _all_titles if t.id == _selected_id), None)
+                _encode_targets = _movie_encode_targets(
+                    job,
+                    _feature,
+                    organize_result.get("main_file"),
+                    extras_mapping,
+                    _all_titles,
+                )
                 await session.commit()
+                # Encode after the state is durable, as the TV paths do: a long encode
+                # must not gate the commit.
+                for _encode_path, _encode_ctx in _encode_targets.items():
+                    # Captured here, in async context: the worker thread has no loop.
+                    _encode_loop = asyncio.get_running_loop()
+                    await asyncio.to_thread(
+                        encode_hook.after_organize,
+                        _encode_path,
+                        context=_encode_ctx,
+                        loop=_encode_loop,
+                    )
 
                 await state_machine.transition_to_completed(job, session)
                 logger.info(f"Job {safe_job} completed: {organize_result['main_file']}")

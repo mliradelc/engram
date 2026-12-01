@@ -1,8 +1,9 @@
 # SPEC: every successfully organized movie video enters the encode hook
 
 Derived from the **working tree** at `HEAD 01e305a9` (`~/.hermes/engram-enc/src`), not from
-the deployed image. Line numbers below are working-tree coordinates at that commit and are
-**approximate**: function/branch names are authoritative. The implementer must open the files
+the deployed image. The spec was committed at `5a02afa5`; that commit changes only this
+document, so the code tree is still `b7839b98…`. Line numbers below are working-tree
+coordinates at that commit and are **approximate**: function/branch names are authoritative. The implementer must open the files
 and re-derive every anchor before editing, and must report any claim in this spec that the
 code refutes.
 
@@ -45,8 +46,11 @@ config files, compose files, or the database.
 
 ## Why these files — measured call-graph evidence
 
-- `job_manager.py:4336` `_finalize_ripped_movie` is the shared rip tail (callers at `:343`,
-  `:1268` `_resume_movie_post_rip`, `:4271` rip end, plus `identify_from_staging`). It calls
+- `job_manager.py:4336` `_finalize_ripped_movie` is the shared rip tail. It is handed to
+  `IdentificationCoordinator` as a `finalize_movie=` callback at `:343` (registration, not
+  a call) and is directly called at `:1268` (`_resume_movie_post_rip`) and `:4271` (rip
+  end); `identify_from_staging` lives in `identification_coordinator.py:1268` and reaches
+  it through the callback. It calls
   `movie_organizer.organize` (`:4439`) or `organize_movie` (`:4452`); its success branch is
   `:4512`, title commit `:4546`, `transition_to_completed` `:4548`. It has **zero** encode
   references. `job_manager.py` has **zero** `after_organize` references.
@@ -112,8 +116,10 @@ config files, compose files, or the database.
 - `movie_organizer.organize` and `organize_movie` expose filed extras through
   `extras_mapping`; `_file_movie_as_extras_locked` uses `moved`. Reading only `main_file`
   leaves extras unencoded — the same half-fix the skill warns about.
-- SQLAlchemy sessions expire attributes on commit; capture the context objects/values inside
-  the open session, in async context, before crossing into the worker thread.
+- SQLAlchemy sessions in this repo use `expire_on_commit=False` (`app/database.py:74`), so
+  contexts technically remain readable after commit; building them inside the open session
+  is still the safe, TV-shaped pattern. Capture them in async context before crossing into
+  the worker thread.
 - A movie batch must not gain a second hook call; its decisions call `apply_review`.
 - `ENGRAM_ENCODE_HOOK` may be off in a test environment; the call still must be present and
   observable through a patched `encode_hook.after_organize`.
@@ -164,6 +170,35 @@ this HEAD: `44 passed in 60.16s` (measured 2026-12-01). A full `tests/unit/` run
   plus the new movie call sites; name each movie path in the report.
 - No commit by the agent is required; leave changes uncommitted in the working tree for
   orchestrator review. Use the repo-local noreply identity if the agent does commit.
+
+## Round 2 delta (2026-12-01, after the first implementation)
+
+Round 1 put the hook on all three successful movie paths. A subsequent finding from the
+implementer, verified against `organizer.py:644-682`, closes one real gap:
+`organize_movie_extras` returns `{"success": False, "moved": {...}}` when a later extra
+fails after earlier extras were already moved. `_file_movie_as_extras_locked` marks those
+moved titles COMPLETED with `organized_to` set, then calls `transition_to_failed` — so the
+files are genuinely filed but were never queued for encoding. The principal's scope is
+**every video Engram successfully organizes**, so a per-file success inside a failed result
+must be hooked. This is not a hook on a failed file: only truthy destinations in `moved`
+qualify; unmoved files and a crashed organizer (`moved == {}`) still get zero calls.
+
+Required changes, and nothing else:
+
+1. In `_file_movie_as_extras_locked`, build the same de-duplicated, context-bearing target
+   list from `moved` before the `if not result["success"]` branch. In that failure branch,
+   persist the moved titles' state with `await session.commit()`, await the hook loop for
+   those targets (same `asyncio.get_running_loop()` + `asyncio.to_thread` shape as TV and
+   the other movie paths), **then** `transition_to_failed`. Leave the success branch's
+   existing hook loop and ordering intact; do not call any path twice.
+2. Update `test_failed_result_means_no_hook_call` in
+   `backend/tests/unit/test_movie_encode_hook.py`: a partial failure now asserts one hook
+   call for the moved destination, COMPLETED title state with `organized_to` committed at
+   hook time, and final job state FAILED. Keep/add a case with empty `moved` (config error
+   or crash) asserting zero hook calls.
+3. Do not redo round 1, do not touch the other two movie paths, the TV paths, the helper's
+   contract, `encode_hook.py`, or any config. Do not commit. Run the same focused pytest
+   command from the Tests section and quote its real summary line.
 
 ## Open questions
 
