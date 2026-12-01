@@ -7,6 +7,7 @@ Every ffmpeg/ffprobe call is faked; no GPU is needed.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import logging
@@ -119,6 +120,21 @@ def _interlaced(pix=None):
     return cc.plan_for_class(cc.INTERLACED, res="sd", source_pix_fmt=pix)
 
 
+def _grain_plan(res="sd"):
+    """A synthetic AV1 plan that *requires* film-grain=4 synthesis.
+
+    No shipped class asks for grain on an SDR AV1 plan since SPEC-048, but the
+    hardware gate must still refuse one rather than drop the parameter.
+    """
+    base = cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res=res)
+    req = [(k, "4" if k == "film-grain" else v) for k, v in base.svt_required]
+    return dataclasses.replace(base, class_name="synthetic_grain", svt_required=req)
+
+
+def _clean_hd_8bit():
+    return cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="hd", source_pix_fmt="yuv420p")
+
+
 def _video_part(cmd):
     """The video arguments of an encode command (between the maps and ``-c:a``)."""
     start = cmd.index("0:s?") + 1
@@ -165,11 +181,12 @@ def test_coarsest_vaapi_frame_never_exceeds_svt_coarsest(crf):
         (cc.plan_for_class(cc.INTERLACED, res="sd"), True),
         (cc.plan_for_class(cc.INTERLACED, res="hd"), True),
         (cc.plan_for_class(cc.ANIMATION, res="hd"), True),
-        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="uhd"), True),  # no grain at UHD
-        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="sd"), False),  # film-grain=4
-        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="hd"), False),
+        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="sd"), True),  # film-grain=0 (SPEC-048)
+        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="hd"), True),
+        (cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="uhd"), True),
         (cc.plan_for_class(cc.HDR, res="hd"), False),
         (cc.plan_for_class(cc.LIVE_ACTION_GRAINY, res="hd"), False),  # HEVC
+        (_grain_plan(), False),  # a plan that *requires* synthesis
         (None, False),
     ],
 )
@@ -178,7 +195,7 @@ def test_hardware_eligibility(plan, eligible):
 
 
 def test_film_grain_reason_is_named():
-    why = eh._hardware_ineligible(cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="sd"))
+    why = eh._hardware_ineligible(_grain_plan())
     assert "film-grain=4" in why
 
 
@@ -298,7 +315,7 @@ def test_timed_out_hardware_encode_is_not_redone(hook, monkeypatch):
 
 def test_film_grain_plan_stays_on_cpu_even_with_hwaccel_on(hook, monkeypatch, caplog):
     src, _ = hook
-    _use_plan(monkeypatch, cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="sd"))
+    _use_plan(monkeypatch, _grain_plan())
     fake = FakeFfmpeg()
     monkeypatch.setattr(eh.subprocess, "run", fake)
     with caplog.at_level(logging.INFO):
@@ -308,6 +325,37 @@ def test_film_grain_plan_stays_on_cpu_even_with_hwaccel_on(hook, monkeypatch, ca
     assert "film-grain=4" in cmd[cmd.index("-svtav1-params") + 1]
     assert "requires film-grain=4 synthesis" in caplog.text
     assert fake.hw_probes() == []
+
+
+def test_live_action_clean_encodes_on_av1_vaapi(hook, monkeypatch, caplog):
+    """SPEC-048: clean live action (8-bit HD) takes the hardware ladder end to end."""
+    src, _ = hook
+    _use_plan(monkeypatch, _clean_hd_8bit())
+    fake = FakeFfmpeg(pix="yuv420p")
+    monkeypatch.setattr(eh.subprocess, "run", fake)
+    with caplog.at_level(logging.INFO):
+        eh.after_organize(str(src))
+    (cmd,) = fake.encodes()
+    video = _video_part(cmd)
+    assert video[video.index("-c:v") + 1] == "av1_vaapi"
+    assert video[video.index("-vf") + 1] == "format=nv12,hwupload"
+    assert video[video.index("-rc_mode") + 1] == "CQP"
+    assert video[video.index("-global_quality") + 1] == str(eh.vaapi_quality(24))
+    assert "-svtav1-params" not in cmd
+    assert "Encoding hook: encoder=av1_vaapi (hardware)" in caplog.text
+
+
+def test_live_action_clean_with_hwaccel_off_stays_on_libsvtav1(hook, monkeypatch):
+    src, _ = hook
+    monkeypatch.setenv("ENGRAM_ENCODE_HWACCEL", "0")
+    _use_plan(monkeypatch, _clean_hd_8bit())
+    fake = FakeFfmpeg(pix="yuv420p")
+    monkeypatch.setattr(eh.subprocess, "run", fake)
+    eh.after_organize(str(src))
+    (cmd,) = fake.encodes()
+    assert cmd[cmd.index("-c:v") + 1] == "libsvtav1"
+    assert "film-grain=0" in cmd[cmd.index("-svtav1-params") + 1].split(":")
+    assert "av1_vaapi" not in cmd
 
 
 def test_hwaccel_off_keeps_eligible_plan_on_cpu(hook, monkeypatch):

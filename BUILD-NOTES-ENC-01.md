@@ -92,8 +92,9 @@ nothing of ffmpeg). Staging/publish paths, the DB, the matcher and the hook's or
 not touched.
 
 Which classes are eligible today: `interlaced` (all resolutions), `animation`, and
-`live_action_clean` at UHD only. **`live_action_clean` SD/HD (film-grain=4) and HDR always
-stay on libsvtav1**, as do the fixed command and HEVC.
+`live_action_clean` at all resolutions (SPEC-048 dropped its film-grain=4 synthesis to 0 after
+the principal judged the hardware encode visually equivalent, 2026-12-01). **HDR and any plan
+that requires film-grain > 0 always stay on libsvtav1**, as do the fixed command and HEVC.
 
 ## 5. Container wiring
 

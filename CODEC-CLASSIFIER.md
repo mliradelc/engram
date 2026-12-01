@@ -20,7 +20,7 @@ Evaluated top to bottom; first match wins. `sd` = width < 1200, `hd` = 1200-2999
 | `hdr` | `color_transfer` = `smpte2084` (PQ) or `arib-std-b67` (HLG) | AV1, or x265 if the title is also grainy | AV1 CRF 24, preset 6 (8 at uhd), film-grain 4 (0 at uhd); x265 CRF 20 |
 | `animation` | animation score >= 0.60 and grain below threshold | AV1 | CRF 27, preset 6 (8 uhd), film-grain 0, variance-boost strength 1 |
 | `live_action_grainy` | normalised grain >= 0.55 | **x265** | CRF 20 (sd) / 21, preset medium (fast at uhd), `aq-mode=3` |
-| `live_action_clean` | everything else (a progressive source with no grain/animation measurement lands here; a probe too empty to decide interlacing goes to `interlaced`) | AV1 | CRF 23 (sd) / 25, preset 6 (8 uhd), film-grain 4 (0 at uhd), variance-boost strength 2 |
+| `live_action_clean` | everything else (a progressive source with no grain/animation measurement lands here; a probe too empty to decide interlacing goes to `interlaced`) | AV1 | CRF 23 (sd) / 24, preset 6, film-grain 0 at every resolution (SPEC-048: hardware-eligible, runs on `av1_vaapi` when `ENGRAM_ENCODE_HWACCEL=1`, libsvtav1 fallback), variance-boost strength 2 |
 
 **The grain threshold is 0.55, and it was raised from 0.40 on measured evidence.** 0.40 was
 fitted on synthetic sources before any real disc was probed. On the principal's own Blu-ray, two

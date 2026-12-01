@@ -53,16 +53,19 @@ Configuration (environment):
                              0, negative or non-integer = unlimited).
     ENGRAM_ENCODE_HWACCEL    "1" lets an eligible AV1 plan encode on the GPU
                              (``av1_vaapi``); "0" or unset keeps every encode on
-                             libsvtav1.  Default OFF until the CRF -> VAAPI quality
-                             mapping is calibrated on real hardware (see "Hardware
-                             AV1" below and BUILD-NOTES-ENC-01.md).
+                             libsvtav1.  Default OFF in code; the deployment opts
+                             in.  The CRF -> VAAPI quality mapping was checked on
+                             real hardware for live_action_clean (SPEC-048; see
+                             "Hardware AV1" below and BUILD-NOTES-ENC-01.md).
     ENGRAM_ENCODE_VAAPI_DEVICE
                              VA-API render node (default /dev/dri/renderD128).
 
 Hardware AV1: an AV1 *classifier* plan may run on ``av1_vaapi`` instead of
 libsvtav1, but only when the hardware can carry what the plan requires (no
 film-grain synthesis, not HDR), ``av1_vaapi`` is listed by ``ffmpeg -encoders``
-and a probe encode on the render node succeeds.  Anything else, including the
+and a probe encode on the render node succeeds.  Today that is ``interlaced``,
+``animation`` and ``live_action_clean`` (no grain synthesis since SPEC-048); a
+plan that requires ``film-grain`` > 0 is still refused, never stripped.  Anything else, including the
 fixed command and the kill switch, stays on libsvtav1.  A hardware encode that
 fails is re-run once on the libsvtav1 arguments, already probed before the
 hardware attempt, so the CPU path is a live fallback rather than a dead branch.
