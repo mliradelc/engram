@@ -73,6 +73,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libva2 \
         libva-drm2 \
+        libigdgmm12 \
         vainfo \
         dpkg-dev \
         libsndfile1 \
