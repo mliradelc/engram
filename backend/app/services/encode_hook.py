@@ -35,6 +35,10 @@ classifier fault (see "Unmeasured is not classified").
 Configuration (environment):
     ENGRAM_ENCODE_HOOK       "1" to enable; anything else disables.
     ENGRAM_ENCODE_STAGING    destination dir (default /staging/encode-out)
+    ENGRAM_ENCODE_PUBLISH_DIR
+                             optional shared dir a finished encode is copied to;
+                             the marker then records that path rather than the
+                             container-local one (default unset = no publish)
     ENGRAM_ENCODE_THREADS    encoder thread count, SVT ``lp`` / x265 ``pools``
                              (default 4; applies on every path)
     ENGRAM_CODEC_CLASSIFIER  "0" disables the classifier (fixed CRF/preset).
@@ -104,6 +108,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -658,6 +663,53 @@ def _override_fresh(override: Any, st: os.stat_result) -> bool:
         and override.get("size") == st.st_size
         and override.get("mtime") == int(st.st_mtime)
     )
+
+
+def _publish_dir():
+    """The shared directory a finished encode is copied to, or None.
+
+    ``ENGRAM_ENCODE_STAGING`` is container-local: the curator runs on a
+    different host and cannot see it, so a marker recording that path is
+    unresolvable and a finished encode reads as "never ran".  This directory is
+    a bind mount both sides can read, so the curator can resolve the marker.
+
+    Unset or empty = no publish, exactly the previous behaviour.
+    """
+    raw = (_cfg("ENGRAM_ENCODE_PUBLISH_DIR", "") or "").strip()
+    return Path(raw) if raw else None
+
+
+def _publish_encode(dest):
+    """Copy a finished encode into the shared publish dir; return that path.
+
+    Best effort and fail-open: publishing is a convenience for the curator, so
+    any failure logs and returns None and the caller keeps the local path.  A
+    same-size file already present is assumed complete and is not re-copied (a
+    re-queued encode of the same title must not re-copy gigabytes).
+    """
+    publish = _publish_dir()
+    if publish is None:
+        return None
+    try:
+        publish.mkdir(parents=True, exist_ok=True)
+        target = publish / dest.name
+        if target.exists() and target.stat().st_size == dest.stat().st_size:
+            logger.info("Encoding hook: publish skipped, already present: %s", target.name)
+            return target
+        tmp = target.with_name(target.name + ".partial")
+        shutil.copyfile(dest, tmp)
+        os.replace(tmp, target)
+        logger.info("Encoding hook: published %s (%d bytes)", target.name, target.stat().st_size)
+        return target
+    except (OSError, shutil.Error):
+        logger.warning(
+            "Encoding hook: could not publish %s to %s", dest.name, publish, exc_info=True
+        )
+        try:
+            (publish / (dest.name + ".partial")).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 def _write_marker(
@@ -1726,7 +1778,16 @@ def after_organize(
 
         dest = transcode_file(src, staging, plan, loop=loop)
         if dest is not None:
-            _write_marker(src, dest, plan.class_name if plan is not None else None, forced=forced)
+            # Record where the curator can actually reach the encode: the
+            # local staging path is unreadable from another host, so prefer
+            # the published copy when one was made.
+            published = _publish_encode(dest)
+            _write_marker(
+                src,
+                published or dest,
+                plan.class_name if plan is not None else None,
+                forced=forced,
+            )
     except Exception:  # noqa: BLE001 - fail-open by design
         logger.exception("Encoding hook: unexpected error for %s", final_path)
 
