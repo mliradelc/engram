@@ -51,6 +51,10 @@ RUN uv sync --frozen --no-install-project --no-dev
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim-trixie AS runtime
 ARG INTEL_MEDIA_DRIVER
+# BuildKit's built-in target arch (amd64 / arm64). The Intel iHD driver and
+# libigdgmm12 exist only for amd64; arm64 builds skip them and the encode hook
+# falls back to libsvtav1 there (SPEC-049).
+ARG TARGETARCH
 
 # Runtime tools + MakeMKV build toolchain (needed for the first-run compile) +
 # gosu (privilege drop). The toolchain inflates the image but is the cost of
@@ -69,11 +73,12 @@ ARG INTEL_MEDIA_DRIVER
 # Pinned by URL + SHA512 from `apt-get download --print-uris` on the CT100 host.
 ARG IHD_DEB_URL=http://archive.ubuntu.com/ubuntu/pool/multiverse/i/intel-media-driver-non-free/intel-media-va-driver-non-free_26.1.2%2bds1-1_amd64.deb
 ARG IHD_DEB_SHA512=2539462eee80c268f5faa6d1b4d062b8a28996878dfa41f97878fe67ab1be88baed6476799882eb95c8ad06fc84f6b10525f6b668faaff5e4938fde6f4d57175
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN if [ "$TARGETARCH" = "amd64" ]; then arch_pkgs="libigdgmm12"; else arch_pkgs=""; fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libva2 \
         libva-drm2 \
-        libigdgmm12 \
+        $arch_pkgs \
         vainfo \
         dpkg-dev \
         libsndfile1 \
@@ -94,7 +99,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install the pinned Ubuntu iHD 26.1.2 driver (see rationale above). dpkg-deb
 # extracts without registering a package, so Debian's apt state stays clean and
 # no Ubuntu libraries leak into the image. SHA512 pins the exact binary.
+# amd64 only: the pinned .deb is an _amd64 build.
 RUN set -eu; \
+    if [ "$TARGETARCH" != "amd64" ]; then \
+        echo "Skipping Intel iHD driver install on $TARGETARCH (amd64-only)"; \
+        exit 0; \
+    fi; \
     curl -fsSL "$IHD_DEB_URL" -o /tmp/iHD.deb; \
     echo "$IHD_DEB_SHA512  /tmp/iHD.deb" | sha512sum -c -; \
     dpkg-deb -x /tmp/iHD.deb /tmp/iHDpkg; \
@@ -108,11 +118,16 @@ RUN set -eu; \
 # ffmpeg exposes av1_vaapi, the iHD driver is installed and all of its shared
 # libraries resolve, and vainfo is present.  The device-level check runs at
 # container start (entrypoint step 5b) and in the hook's own probe.
+# The iHD driver checks run on amd64 only (no driver is installed elsewhere).
 RUN set -eu; \
     ffmpeg -hide_banner -encoders 2>/dev/null | grep -E '^ V\S* +av1_vaapi ' ; \
-    drv=/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so; \
-    test -f "$drv"; \
-    if ldd "$drv" | grep 'not found'; then echo "iHD driver has unresolved libraries" >&2; exit 1; fi; \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+        drv=/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so; \
+        test -f "$drv"; \
+        if ldd "$drv" | grep 'not found'; then echo "iHD driver has unresolved libraries" >&2; exit 1; fi; \
+    else \
+        echo "Skipping iHD driver checks on $TARGETARCH (amd64-only)"; \
+    fi; \
     command -v vainfo; \
     ffmpeg -hide_banner -version | head -n1
 
