@@ -5,7 +5,7 @@ import { Save, Package, Keyboard } from 'lucide-react';
 import { IcoDisc, IcoPlay, IcoRetry, IcoError } from '../app/components/icons';
 import type { CSSProperties, FocusEvent, ReactNode } from 'react';
 import { Job, DiscTitle, type SeasonAnswer } from '../types';
-import { formatDuration, formatSize, titleDisplayName, buildInitialSelections, parseMatchDetails, effectiveOrdering, orderingSelectorHeading, isHeldMovieExtra, movieExtrasOnlyTitles, movieReviewNotice, movieReviewTitles, type MovieReviewNotice, type TitleAction } from './ReviewQueue/utils';
+import { formatDuration, formatSize, titleDisplayName, buildInitialSelections, mergeEditedValues, parseMatchDetails, effectiveOrdering, orderingSelectorHeading, isHeldMovieExtra, movieExtrasOnlyTitles, movieReviewNotice, movieReviewTitles, type MovieReviewNotice, type TitleAction } from './ReviewQueue/utils';
 import { MovieExtrasOnlyAction } from './ReviewQueue/MovieExtrasOnlyAction';
 import { EPISODE_CONFIG, MATCHING_CONFIG } from '../config/constants';
 import { SvActionButton, SvAtmosphere, SvBadge, SvLabel, SvNotice, SvPageHeader, SvPanel, sv } from '../app/components/synapse';
@@ -186,6 +186,12 @@ function HeaderButton({
 
 function ReviewQueue() {
     const { jobId } = useParams<{ jobId: string }>();
+    const currentJobIdRef = useRef(jobId);
+    const jobFetchVersionRef = useRef(0);
+    useEffect(() => {
+        currentJobIdRef.current = jobId;
+        return () => { currentJobIdRef.current = undefined; };
+    }, [jobId]);
     const navigate = useNavigate();
     const [job, setJob] = useState<Job | null>(null);
     const [titles, setTitles] = useState<DiscTitle[]>([]);
@@ -199,10 +205,13 @@ function ReviewQueue() {
     const [selectedEpisodes, setSelectedEpisodes] = useState<Record<number, string>>({});
     const [selectedEditions, setSelectedEditions] = useState<Record<number, string>>({});
     const [titleActions, setTitleActions] = useState<Record<number, TitleAction>>({});
+    const editedReviewIdsRef = useRef(new Set<number>());
     const [selectedTitleId, setSelectedTitleId] = useState<number | null>(null);
     const [rematchNotice, setRematchNotice] = useState<string | null>(null);
     const [llmFeedback, setLlmFeedback] = useState<Record<number, LLMFeedback | null>>({});
-    const [llmMatchingId, setLlmMatchingId] = useState<number | null>(null);
+    // Changing the selected title does not finish its request. Track each pending
+    // title so returning to it cannot re-enable its controls while inference runs.
+    const [llmMatchingIds, setLlmMatchingIds] = useState<Set<number>>(() => new Set());
     const [orderingError, setOrderingError] = useState<string | null>(null);
     const [aiEpisodeMatchingEnabled, setAiEpisodeMatchingEnabled] = useState(false);
     const [aiProviderConfigured, setAiProviderConfigured] = useState(false);
@@ -249,6 +258,21 @@ function ReviewQueue() {
         if (!job) return;
         await setEpisodeNamespace(job.id, namespace);
         navigate('/');
+    };
+
+    // Re-picking the active ordering (#936): re-download references and
+    // re-match in the numbering the job already uses, then hand off to the
+    // dashboard like any other re-match. The backend treats a same-namespace
+    // request as a retry and leaves the numbering and show preference alone.
+    const handleOrderingRetry = async () => {
+        if (!job) return;
+        setOrderingError(null);
+        try {
+            await switchNamespace(job.episode_namespace ?? 'tmdb');
+        } catch (e) {
+            console.error('Failed to retry matching', e);
+            setOrderingError(e instanceof Error ? e.message : 'Could not restart matching. Please try again.');
+        }
     };
 
     const handleOrderingChange = async (ordering: string) => {
@@ -354,33 +378,50 @@ function ReviewQueue() {
             .catch(() => {/* non-critical */});
     }, []);
 
-    const fetchJobDetails = async () => {
+    const fetchJobDetails = async ({ preserveEdits = false } = {}) => {
+        if (!jobId || currentJobIdRef.current !== jobId) return;
+        const version = ++jobFetchVersionRef.current;
+        const isCurrent = () => currentJobIdRef.current === jobId && jobFetchVersionRef.current === version;
         try {
             const [jobResponse, titlesResponse] = await Promise.all([
                 fetch(`/api/jobs/${jobId}`),
                 fetch(`/api/jobs/${jobId}/titles`),
             ]);
 
-            if (jobResponse.ok) {
-                setJob(await jobResponse.json());
-            }
+            const [jobData, titlesData] = await Promise.all([
+                jobResponse.ok ? jobResponse.json() : null,
+                titlesResponse.ok ? titlesResponse.json() : null,
+            ]);
+            // A long AI call or a slow fetch may finish after navigation. Its
+            // old job must never replace the review page that is now visible.
+            if (!isCurrent()) return;
+            if (jobData) setJob(jobData);
 
-            if (titlesResponse.ok) {
-                const titlesData = await titlesResponse.json();
+            if (titlesData) {
                 setTitles(titlesData);
 
                 // Pre-fill selections from existing match results. A deferred
                 // extra (matched_episode === "extra") pre-fills as the "extra"
                 // action so it shows selected as an extra and is reassignable.
                 const { episodes, actions } = buildInitialSelections(titlesData);
-                setSelectedEpisodes(episodes);
-                setTitleActions(actions);
+                // Unsaved choices belong to this show and season, not a new
+                // identity that another request may have selected in the meantime.
+                const keepEdits = preserveEdits && !!job && !!jobData && job.id === jobData.id &&
+                    (['content_type', 'detected_title', 'detected_season', 'tmdb_id', 'episode_namespace'] as const)
+                        .every((field) => job[field] === jobData[field]);
+                const editedIds = keepEdits
+                    ? new Set<number>(titlesData.filter((title: DiscTitle) => editedReviewIdsRef.current.has(title.id)).map((title: DiscTitle) => title.id))
+                    : new Set<number>();
+                setSelectedEpisodes((current) => mergeEditedValues(episodes, current, editedIds));
+                setTitleActions((current) => mergeEditedValues(actions, current, editedIds));
+                if (!keepEdits) editedReviewIdsRef.current.clear();
             }
         } catch (err) {
+            if (!isCurrent()) return;
             console.error('Failed to fetch job:', err);
             setError('Failed to load job details');
         } finally {
-            setIsLoading(false);
+            if (isCurrent()) setIsLoading(false);
         }
     };
 
@@ -398,6 +439,7 @@ function ReviewQueue() {
     }, [titles, selectedTitleId]);
 
     const handleEpisodeChange = (titleId: number, episodeCode: string) => {
+        editedReviewIdsRef.current.add(titleId);
         setSelectedEpisodes(prev => ({ ...prev, [titleId]: normalizeEpisodeCode(episodeCode) }));
         setTitleActions(prev => ({ ...prev, [titleId]: 'episode' }));
     };
@@ -407,6 +449,7 @@ function ReviewQueue() {
     };
 
     const handleTitleAction = (titleId: number, action: TitleAction) => {
+        editedReviewIdsRef.current.add(titleId);
         setTitleActions(prev => ({ ...prev, [titleId]: action }));
         if (action === 'extra') {
             setSelectedEpisodes(prev => ({ ...prev, [titleId]: 'extra' }));
@@ -509,25 +552,48 @@ function ReviewQueue() {
     // with a discriminating `reason` (mapped by llmResultToFeedback), or a
     // thrown ApiError for the 503 retryable failures and 500. Pending + feedback
     // are keyed by title id so they follow the selected title.
-    const handleTryLLMMatch = async (titleId: number) => {
+    const handleTryLLMMatch = async (titleId: number, force = false) => {
         if (!jobId) return;
         setError(null);
+        // No detected season (#935): the AI matches within one season, so it
+        // needs the picker's choice, which the backend then saves on the job.
+        // Without one, say so here rather than send a request that cannot run.
+        const pickedSeason = job?.detected_season == null ? seasonOverride : null;
+        if (job?.detected_season == null && pickedSeason == null) {
+            setLlmFeedback((prev) => ({
+                ...prev,
+                [titleId]: llmResultToFeedback({ suggestion: null, reason: 'no_season' }),
+            }));
+            return;
+        }
         setLlmFeedback((prev) => ({ ...prev, [titleId]: null }));
-        setLlmMatchingId(titleId);
+        setLlmMatchingIds((current) => new Set(current).add(titleId));
         try {
-            const result = await runLLMMatch(parseInt(jobId), titleId);
-            await fetchJobDetails();
+            const result = await runLLMMatch(parseInt(jobId), titleId, {
+                force,
+                ...(pickedSeason != null ? { season: pickedSeason } : {}),
+            });
+            if (currentJobIdRef.current !== jobId) return;
+            if (result.reason === 'context_changed') {
+                setSeasonOverride(null);
+                reloadRoster();
+            }
+            await fetchJobDetails({ preserveEdits: result.reason !== 'context_changed' });
+            if (currentJobIdRef.current !== jobId) return;
             const feedback = llmResultToFeedback(result);
             if (feedback) {
                 setLlmFeedback((prev) => ({ ...prev, [titleId]: feedback }));
             }
         } catch (err) {
+            if (currentJobIdRef.current !== jobId) return;
             console.error('LLM match failed', err);
             setLlmFeedback((prev) => ({ ...prev, [titleId]: llmErrorToFeedback(err) }));
         } finally {
-            // Only clear if this title is still the in-flight one (a fast click on
-            // another title must not clear the wrong spinner).
-            setLlmMatchingId((cur) => (cur === titleId ? null : cur));
+            setLlmMatchingIds((current) => {
+                const remaining = new Set(current);
+                remaining.delete(titleId);
+                return remaining;
+            });
         }
     };
 
@@ -1185,6 +1251,13 @@ function ReviewQueue() {
                 )}
                 {job.error_message && <SvNotice tone="warn">› {job.error_message}</SvNotice>}
                 <ReviewReasonNotice reason={job.review_reason} />
+                {/* Nothing staged yet: say so, or the review reads like one
+                    over finished files and the disc gets removed (#927). */}
+                {titles.length > 0 && canStartRip(job, titles) && (
+                    <SvNotice tone="info" testid="pre-rip-notice">
+                        › NOTHING RIPPED YET. LEAVE THE DISC IN THE DRIVE, CONFIRM THE TITLE, THEN PRESS START RIP.
+                    </SvNotice>
+                )}
                 {hasConflicts && (
                     <SvNotice tone="warn">
                         › {collisions.size} EPISODE CONFLICT{collisions.size > 1 ? 'S' : ''} — TWO TITLES SHARE AN EPISODE. RESOLVE BEFORE SAVING.
@@ -1276,6 +1349,7 @@ function ReviewQueue() {
                             options={roster.ordering_options}
                             current={effectiveOrdering(roster)}
                             onChange={handleOrderingChange}
+                            onRetry={handleOrderingRetry}
                             reselectable={
                                 roster.current_ordering === 'tvdb' && roster.episode_source !== 'tvdb'
                                     ? 'aired'
@@ -1489,7 +1563,7 @@ function ReviewQueue() {
                                 aiEpisodeMatchingEnabled={aiEpisodeMatchingEnabled}
                                 aiProviderConfigured={aiProviderConfigured}
                                 llmFeedback={llmFeedback[selectedTitle.id] ?? null}
-                                isLlmMatching={llmMatchingId === selectedTitle.id}
+                                isLlmMatching={llmMatchingIds.has(selectedTitle.id)}
                                 onAssign={(code) => handleEpisodeChange(selectedTitle.id, code)}
                                 onAction={(a) => handleTitleAction(selectedTitle.id, a)}
                                 onRematch={handleRematch}

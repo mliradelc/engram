@@ -11,6 +11,67 @@ All notable changes to Engram will be documented in this file.
 ### Changed
 
 - **The encode timeout is now 24 hours, not 6.** A grainy 1080i Blu-ray source classified `live_action_grainy` encodes with `x265 -crf 21 -preset slow` at roughly 0.09x, so a 48-minute episode needs about 9 hours and a full-length title up to 14. The old 6-hour ceiling killed those runs after all of the work had been spent, leaving nothing to keep. The timeout is a backstop for a wedged ffmpeg rather than a schedule: the encode slot is still held for the whole run, so a genuinely hung encode ties up the encoder until the ceiling fires.
+## [0.46.0] - 2026-11-28
+
+_Highlights: speech recognition works again in the Linux downloads, "Review every disc" now holds movies too, the review page can always reach AI matching and retry a failed match, and failed rips say why._
+
+### Added
+
+- Review Queue AI suggestions now show the requested model and offer **Try AI again** to rerun with the current AI settings. An unsuccessful retry keeps the previous suggestion and displays the retry feedback.
+
+### Fixed
+
+- macOS `._` sidecar files and other hidden dot-files are no longer ripped, imported or matched as media (#934, thanks @mkronenfeld!).
+- Local AI disc identification now allows reasoning before the JSON answer, using the same bounded output budget as episode matching.
+- AI episode suggestions now reject episode numbers outside the season roster, fractional episode numbers, and invalid confidence scores. Invalid runner-ups no longer appear alongside an otherwise valid suggestion.
+- Overlapping AI match requests for the same title share one attempt. Navigating away from one request no longer cancels the shared attempt, and updates made to the title during inference are preserved.
+- AI matching keeps a disc's confirmed TMDB identity when a different show has the same name. Results from an attempt started before the disc identity, source file or manual assignment changed are discarded.
+- An unrelated metadata update racing an AI suggestion's save gets one fresh merge attempt without repeating inference. Both attempts still reject stale matching context (`context_changed`), and a failed save preserves the existing suggestion and metadata.
+- Completing an AI match preserves unsaved review choices. Late responses no longer replace the details of a different job, or newer details after returning to the same job.
+- A cover picked in the Contribute tab's Enhance step is now saved when you press **Save
+  enhancement**. Before, it was saved only if you also pressed **Fetch cover**, so a picked
+  cover could be left out of the submission without any warning. The contributing guide now
+  explains which Enhance details TheDiscDB pre-fills, and where its Source File and Comment
+  columns come from (#923).
+- A disc that pauses for review before it is ripped no longer looks like one with files waiting.
+  The dashboard card and review page say **Nothing ripped yet** and ask you to leave the disc in
+  the drive until the rip starts, and the review button reads **Confirm & rip**. A disc in review
+  after its rip says it was already ripped. The Discord notification makes the same distinction,
+  with a **Confirm to Start Rip** headline and a **Rip** field (#927).
+- **Review every disc before organizing** now holds movies too. Movie discs and movie imports
+  went straight to the library with the setting on; they now wait in review with the feature
+  already selected, and any bonus tracks are kept unless you discard them (#937).
+- Importing a movie from a folder that already ends in its year, such as
+  `Mystery Man of the A-Bomb (2023)`, no longer adds the year again. Each re-import used to
+  grow the folder name by one more `(2023)` (#937).
+- A volume label ending in a Blu-ray or DVD disc number, such as `AP_MAN_OF_MYSTERY_BD01`, no
+  longer leaves a stray `B` (or `DV`) at the end of the title Engram searches TMDB for (#937).
+- **Try AI match** now works on a TV disc whose season was never detected. The season you pick
+  on the review page is sent with the request and saved on the job, so the AI matches against
+  that season instead of refusing with "no detected season". Pressing the button before picking
+  a season now asks you to pick one first (#935).
+- Clicking the episode ordering that is already selected on the review page now retries
+  matching: it downloads the reference subtitles again and re-matches in that ordering, without
+  changing the numbering. Before, the click did nothing, so after a failed match you had to
+  switch to the other ordering and back (#936).
+- A failed rip now says why. The error names the title, MakeMKV's exit code and the last
+  messages MakeMKV printed, instead of ending in an empty `Command failed (...):` (#939).
+  The job's `rip.log` in the diagnostics bundle now records every MakeMKV command with its
+  output and exit code, including the per-title retry and any re-rip.
+- A rip where MakeMKV finished without writing any video file now fails as a rip, saying what
+  was asked for and what the staging folder held. Before, a movie went on to be organized and
+  failed with a bare "No video files found in staging directory" (#932).
+- Speech recognition works again in the Linux downloads. The v0.45 Linux builds were made on a
+  newer system than Ubuntu 24.04 and shipped a copy of one of its core system libraries, so on
+  Ubuntu 24.04 (and other distributions with an older glibc) faster-whisper failed to load, no
+  episode could be matched by audio, and TV discs went to review instead. The Linux builds are
+  made on Ubuntu 24.04 again, never include glibc's own libraries, and are checked against that
+  baseline before release. When speech recognition cannot load, the dashboard's ASR badge now
+  says **ASR: unavailable** and shows why, instead of reporting a working CPU runtime.
+
+### Changed
+
+- Updated the database library to SQLAlchemy 2.1. Nothing changes in how Engram behaves (#878).
 
 ## [0.45.2] - 2026-11-18
 

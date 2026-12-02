@@ -14,14 +14,14 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -47,9 +47,12 @@ from app.core.episode_codes import parse_episode_code
 from app.core.errors import AIProviderError
 from app.core.media_formats import (
     IMPORTABLE_VIDEO_EXTENSIONS,
+    glob_media,
+    is_hidden_file,
     is_importable_video,
     list_video_files,
     media_type_for,
+    rglob_media,
 )
 from app.core.restarter import (
     RESTART_REQUIRED_FIELDS,
@@ -2910,7 +2913,7 @@ async def bootstrap_scan(req: BootstrapScanRequest) -> BootstrapScanResponse:
     # --- Collect all media files, skipping Extras ---
     all_media: set[Path] = set()
     for ext in IMPORTABLE_VIDEO_EXTENSIONS:
-        for p in root.rglob(f"*{ext}"):
+        for p in rglob_media(root, f"*{ext}"):
             # rglob follows symlinks; skip any hit whose real path escapes the
             # scanned tree so a crafted symlink can't surface outside files.
             try:
@@ -3342,7 +3345,7 @@ async def simulate_insert_disc_from_staging(
         raise HTTPException(status_code=404, detail=f"Staging directory not found: {staging_path}")
 
     # Find all MKV files
-    mkv_files = sorted(staging_dir.glob("*.mkv"))
+    mkv_files = sorted(glob_media(staging_dir, "*.mkv"))
     if not mkv_files:
         raise HTTPException(status_code=404, detail=f"No MKV files found in {staging_path}")
 
@@ -3560,7 +3563,11 @@ async def import_browse(path: str = "") -> dict:
                     )
                 elif entry.is_file(follow_symlinks=False) and is_importable_video(entry.name):
                     entries.append({"name": entry.name, "path": entry.path, "type": "mkv"})
-                elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".iso"):
+                elif (
+                    entry.is_file(follow_symlinks=False)
+                    and entry.name.lower().endswith(".iso")
+                    and not is_hidden_file(entry.name)
+                ):
                     entries.append({"name": entry.name, "path": entry.path, "type": "iso"})
             except OSError:
                 continue
@@ -5179,6 +5186,11 @@ async def set_job_episode_namespace(
 
     The show's preference moves with the job, so later discs start in the
     chosen numbering. Already-organized files are never renamed.
+
+    Asking for the numbering the job already uses is a retry (#936): after a
+    failed cycle the user re-picks the selected ordering, and it re-downloads
+    and re-matches without rewriting the numbering, its crosswalk or the
+    show's preference.
     """
     from app.services import episode_namespace_service as svc
     from app.services.job_manager import job_manager
@@ -5188,6 +5200,7 @@ async def set_job_episode_namespace(
             status_code=409,
             detail="Episode numbering can only be changed while the disc is in review.",
         )
+    is_retry = (job.episode_namespace or "tmdb") == request.namespace
 
     # The job is read through the request session (get_session, via
     # get_job_or_404), never a module-level async_session: unit tests redirect
@@ -5220,10 +5233,12 @@ async def set_job_episode_namespace(
                     detail="The show's seasons could not be listed; numbering was not changed.",
                 )
         try:
-            if seasons is None:
-                await svc.switch_job_namespace(job_id, request.namespace)
-            else:
-                await svc.switch_job_namespace(job_id, request.namespace, seasons=seasons)
+            # A retry keeps the numbering it has; only a real move rewrites it.
+            if not is_retry:
+                if seasons is None:
+                    await svc.switch_job_namespace(job_id, request.namespace)
+                else:
+                    await svc.switch_job_namespace(job_id, request.namespace, seasons=seasons)
         except svc.TvdbUnavailableError:
             raise HTTPException(
                 status_code=503,
@@ -5329,11 +5344,13 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
     # Make sure the matcher is initialized for the show (so transcribe_full works).
     # 503/retryable fits the "still initializing" case; a permanent init failure
     # (missing model weights / corrupt index) keeps returning this on retry.
-    episode_curator._ensure_initialized(job.detected_title)
+    episode_curator._ensure_initialized(job.detected_title, tmdb_id=job.tmdb_id)
     if not episode_curator._matcher:
         return LLMMatchOutcome.failed("matcher_unavailable")
 
-    tmdb_show_id = await asyncio.to_thread(fetch_show_id, job.detected_title)
+    # Re-resolving a confirmed title by name can select a different same-name
+    # series (for example the two Frasier shows), producing the wrong roster.
+    tmdb_show_id = job.tmdb_id or await asyncio.to_thread(fetch_show_id, job.detected_title)
     if not tmdb_show_id:
         return LLMMatchOutcome.failed("show_not_found")
 
@@ -5397,29 +5414,90 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
     )
 
 
-@router.post("/jobs/{job_id}/titles/{title_id}/llm-match")
-async def llm_match_title(
-    title_id: int,
-    job: DiscJob = Depends(get_job_or_404),
-    session: AsyncSession = Depends(get_session),
-):
-    """Run the LLM episode matcher on a single title and persist the suggestion.
+# Share pending work within this server process. Finished attempts are removed
+# so a later request can retry a failure or run with newly selected AI settings.
+# Multiple server workers would need a shared guard to deduplicate across processes.
+_llm_match_tasks: dict[tuple[int, int], asyncio.Task[dict | JSONResponse]] = {}
 
-    Idempotent under double-clicks: if `match_details.llm_suggestion` is
-    already populated, returns it immediately (`reason: "cached"`) without
-    kicking off another 1–3 minute Whisper transcription. Re-running
-    intentionally is out of scope for v1.
+_LLM_JOB_CONTEXT_FIELDS = (
+    "detected_title",
+    "detected_season",
+    "tmdb_id",
+    "content_type",
+    "episode_namespace",
+    "match_language",
+    "staging_path",
+)
+_LLM_TITLE_CONTEXT_FIELDS = (
+    "title_index",
+    "output_index",
+    "source_filename",
+    "output_filename",
+    "organized_to",
+    "state",
+    "matched_episode",
+)
+
+
+async def _match_and_persist_llm_suggestion(
+    job_id: int, title_id: int, *, force: bool, season: int | None = None
+) -> dict | JSONResponse:
+    """Own the DB sessions so inference can outlive a disconnected HTTP caller.
+
+    ``season`` is the one picked on the review page for a job whose season was
+    never detected (#935). It is saved on the job before matching, so the match,
+    the accepted code and every later step agree on it; a known season is never
+    overridden. It is saved even when this request then returns a cached
+    suggestion or fails: the user chose it explicitly, and it is what the
+    roster, manual assignment and the next attempt need regardless.
+
+    Overlapping requests share one attempt (see ``llm_match_title``), so a
+    second request's ``season`` is ignored; it would be anyway, because the
+    first one has already made the season known.
     """
-    title = await session.get(DiscTitle, title_id)
-    if not title or title.job_id != job.id:
-        raise HTTPException(status_code=404, detail="Title not found")
+    from app.api.websocket import manager as ws_manager
+    from app.database import async_session
 
-    # Cache-hit dedup: avoid duplicate expensive transcription on double-click.
-    existing = json.loads(title.match_details or "{}") if title.match_details else {}
-    cached = existing.get("llm_suggestion")
-    if cached:
-        return {"suggestion": cached, "reason": "cached"}
+    async with async_session() as session:
+        job = await session.get(DiscJob, job_id)
+        title = await session.get(DiscTitle, title_id)
+        if not job or not title or title.job_id != job_id:
+            raise HTTPException(status_code=404, detail="Title not found")
+        if season is not None and job.detected_season is None:
+            # Written by a conditional UPDATE and read back from the row, never
+            # copied onto ``job`` in Python: the job object feeds TMDB URLs, and
+            # the row is the value every later step reads anyway. The WHERE
+            # makes "only while unknown, only a TV disc in review" atomic.
+            saved = await session.execute(
+                update(DiscJob)
+                .where(
+                    DiscJob.id == job_id,
+                    DiscJob.detected_season.is_(None),
+                    DiscJob.content_type == ContentType.TV,
+                    DiscJob.state == JobState.REVIEW_NEEDED,
+                )
+                .values(detected_season=season, updated_at=datetime.now(UTC))
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+            await session.refresh(job)
+            await session.refresh(title)
+            if saved.rowcount == 1:
+                # Other open tabs and the dashboard card pick up the season too.
+                await ws_manager.broadcast_job_update(
+                    job_id, job.state.value, detected_season=job.detected_season
+                )
+        existing = json.loads(title.match_details or "{}")
+        cached = existing.get("llm_suggestion")
+        if cached and not force:
+            return {"suggestion": cached, "reason": "cached"}
+        job_context = {field: getattr(job, field) for field in _LLM_JOB_CONTEXT_FIELDS}
+        title_context = {field: getattr(title, field) for field in _LLM_TITLE_CONTEXT_FIELDS}
 
+    # Local inference can take minutes; release the read session before waiting
+    # rather than holding a database connection for the entire model call.
+    # job/title are detached models with loaded scalar columns; inference must
+    # not access lazy-loaded relationships after this session has closed.
     try:
         outcome = await _run_llm_match_for_title(title=title, job=job)
     except Exception:
@@ -5442,13 +5520,92 @@ async def llm_match_title(
     if outcome.suggestion is None:
         return {"suggestion": None, "reason": outcome.reason}
 
-    # Persist into match_details for refresh durability
-    existing["llm_suggestion"] = outcome.suggestion
-    title.match_details = json.dumps(existing)
-    session.add(title)
-    await session.commit()
+    # Re-read after inference so updates made while the model was running survive.
+    # If metadata changes at the write boundary, retry its merge once in a fresh
+    # session without repeating inference. Both writes keep the original context
+    # guards, so a changed identity, file or manual decision cannot accept a stale result.
+    for _ in range(2):
+        async with async_session() as session:
+            title = await session.get(DiscTitle, title_id)
+            if not title or title.job_id != job_id:
+                raise HTTPException(status_code=404, detail="Title not found")
+            previous_details = title.match_details
+            existing = json.loads(previous_details or "{}")
+            existing["llm_suggestion"] = outcome.suggestion
+            # Check context and metadata in the write itself. A separate check could
+            # race a re-identification, re-rip or manual decision before the commit.
+            result = await session.execute(
+                update(DiscTitle)
+                .where(
+                    DiscTitle.id == title_id,
+                    DiscTitle.job_id.in_(
+                        select(DiscJob.id).where(
+                            DiscJob.id == job_id,
+                            *(
+                                getattr(DiscJob, field) == value
+                                for field, value in job_context.items()
+                            ),
+                        )
+                    ),
+                    *(getattr(DiscTitle, field) == value for field, value in title_context.items()),
+                    DiscTitle.match_details == previous_details,
+                )
+                .values(match_details=json.dumps(existing))
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                await session.commit()
+                return {"suggestion": outcome.suggestion, "reason": None}
 
-    return {"suggestion": outcome.suggestion, "reason": None}
+    return {"suggestion": None, "reason": "context_changed"}
+
+
+def _finish_llm_match_task(key: tuple[int, int], task: asyncio.Task) -> None:
+    # Cleanup from an older attempt must not remove a newer task for this title.
+    if _llm_match_tasks.get(key) is task:
+        del _llm_match_tasks[key]
+    # Retrieve failures even if every HTTP caller disconnected before completion.
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.error("LLM match request failed for title %s", key[1], exc_info=error)
+
+
+@router.post("/jobs/{job_id}/titles/{title_id}/llm-match")
+async def llm_match_title(
+    title_id: int,
+    force: bool = Query(False),
+    job: DiscJob = Depends(get_job_or_404),
+    session: AsyncSession = Depends(get_session),
+    season: Annotated[int | None, Query(ge=1, le=100)] = None,
+):
+    """Return the saved suggestion, or run matching with the current AI settings.
+
+    ``force=true`` replaces a saved suggestion on success. Overlapping requests
+    for the same title share one attempt, including forced retries and failures.
+    ``season`` supplies the season for a job that has none (#935); see
+    ``_match_and_persist_llm_suggestion``.
+    """
+    title = await session.get(DiscTitle, title_id)
+    if not title or title.job_id != job.id:
+        raise HTTPException(status_code=404, detail="Title not found")
+
+    key = (job.id, title_id)
+    while True:
+        # Keep lookup and registration free of awaits: another request on this
+        # event loop must see the registered task before it can start duplicate work.
+        task = _llm_match_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(
+                _match_and_persist_llm_suggestion(job.id, title_id, force=force, season=season),
+                name=f"llm-match-{job.id}-{title_id}",
+            )
+            _llm_match_tasks[key] = task
+            task.add_done_callback(lambda done: _finish_llm_match_task(key, done))
+        # One caller navigating away must not cancel inference for the other callers.
+        result = await asyncio.shield(task)
+        if not (force and isinstance(result, dict) and result.get("reason") == "cached"):
+            return result
+        # A forced retry may have joined a normal request that only read the cache.
+        # Start (or join) actual inference rather than returning that cached result.
 
 
 @router.post("/contributions/{job_id}/submit", dependencies=[Depends(require_localhost)])
@@ -5654,6 +5811,7 @@ async def get_asr_status():
     download toggle in settings.
     """
     from app.matcher.asr_models import (
+        asr_import_error,
         detect_asr_device,
         gpu_detected,
         gpu_fallback_reason,
@@ -5667,6 +5825,8 @@ async def get_asr_status():
     from app.services.config_service import get_config as _get_app_config
 
     config = await _get_app_config()
+    # The first probe imports faster-whisper (seconds), so keep it off the event loop.
+    asr_error = await asyncio.to_thread(asr_import_error)
     device = detect_asr_device()
     runtime = resolve_asr_runtime(device, config.max_concurrent_matches)
     detected = gpu_detected()
@@ -5674,6 +5834,10 @@ async def get_asr_status():
     download = get_download_state()
     fallback = gpu_fallback_reason() if device != "cuda" else None
     return {
+        # False when faster-whisper cannot even be imported: no track can be matched by
+        # speech, so the badge says so instead of quietly reporting a CPU runtime.
+        "asr_available": asr_error is None,
+        "asr_error": asr_error,
         "device": device,
         "compute_type": runtime.compute_type,
         "model": "small",  # current hardcoded matcher default (EpisodeMatcher.model_name)
