@@ -61,8 +61,7 @@ def test_destination_stays_under_the_encode_staging_root(env):
     dest = encode_hook.encode_destination(src, env["out"])
     assert env["out"] in dest.parents
     assert dest.parent != env["out"], (
-        "output directly in the staging root is overwritten by the next job "
-        "with the same file name"
+        "output directly in the staging root is overwritten by the next job with the same file name"
     )
 
 
@@ -78,7 +77,6 @@ def test_destination_does_not_depend_on_the_process(env):
     """A per-process temp dir or PID would break resume after a restart."""
     src = _rip(env["domain"] / "disc-a")
     dest = encode_hook.encode_destination(src, env["out"])
-    text = str(dest)
     assert str(os.getpid()) not in dest.name
     assert "tmp" not in dest.parent.name.lower()
 

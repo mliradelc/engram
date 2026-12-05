@@ -15,8 +15,6 @@ internals: any fix must keep real grain routing to x265.
 
 from __future__ import annotations
 
-import pytest
-
 from app.services import codec_classifier as cc
 
 
@@ -52,8 +50,7 @@ def test_real_film_grain_still_routes_to_x265():
 
 def test_the_threshold_is_above_the_documented_artefact_band():
     assert cc.GRAIN_THRESHOLD > 0.46, (
-        "the observed artefact scored 0.46; a threshold at or below it "
-        "re-admits the misfire"
+        "the observed artefact scored 0.46; a threshold at or below it re-admits the misfire"
     )
 
 
@@ -78,6 +75,5 @@ def test_the_threshold_constant_is_the_single_source_of_truth():
     assert "GRAIN_THRESHOLD" in source
     for literal in ("0.40", "0.46", "0.50", "0.55"):
         assert literal not in source, (
-            f"a duplicated grain literal {literal} in classify() would drift "
-            "from GRAIN_THRESHOLD"
+            f"a duplicated grain literal {literal} in classify() would drift from GRAIN_THRESHOLD"
         )

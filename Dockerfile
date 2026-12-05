@@ -2,10 +2,19 @@
 
 # Engram — Linux container image.
 #
-# Three stages: build the React frontend, resolve the Python venv, then assemble
-# a Debian runtime. MakeMKV is intentionally NOT baked in — it is compiled into a
-# persistent volume on first start (see docker/install-makemkv.sh) so this image
-# never redistributes MakeMKV binaries.
+# DEPENDENCIES ONLY (SPEC-051). The image carries the OS, apt packages, the
+# Python virtualenv (/opt/venv, from backend/pyproject.toml + uv.lock), Node 24
+# and the frontend node_modules (/opt/frontend/node_modules, from
+# frontend/package.json + package-lock.json), the entrypoint and the MakeMKV
+# installer. It carries NO Engram source and NO compiled SPA: the backend tree
+# is mounted at /app and the frontend tree at /frontend, and the entrypoint
+# builds the SPA from /frontend at every start. A code edit therefore needs a
+# container restart, never an image rebuild; the image only changes when a
+# dependency input does.
+#
+# MakeMKV is intentionally NOT baked in — it is compiled into a persistent
+# volume on first start (see docker/install-makemkv.sh) so this image never
+# redistributes MakeMKV binaries.
 #
 # Debian 13 (trixie) throughout (SPEC-ENC-01): bookworm's ffmpeg 5.1 has no
 # av1_vaapi encoder; trixie's 7.1 does.  See BUILD-NOTES-ENC-01.md.
@@ -18,33 +27,44 @@
 ARG INTEL_MEDIA_DRIVER=intel-media-va-driver
 
 # ---------------------------------------------------------------------------
-# Stage 1: frontend build (Vite -> static SPA)
+# Stage 1a: frontend dependencies (npm ci from the lockfile only)
 # ---------------------------------------------------------------------------
-FROM node:24-trixie-slim AS frontend-builder
-WORKDIR /build/frontend
+FROM node:24-trixie-slim AS frontend-deps
+WORKDIR /opt/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
-COPY frontend/ ./
-# vite.config.ts reads the app version from the backend package (../backend/app/__init__.py).
-COPY backend/app/__init__.py /build/backend/app/__init__.py
-RUN npm run build
-# Output: /build/frontend/dist
+# Output: /opt/frontend/node_modules (copied into the runtime image).
 
 # ---------------------------------------------------------------------------
-# Stage 2: Python dependency resolution (uv -> .venv)
+# Stage 1b: frontend compile gate. Runs `npm run build` against the source in
+# the build context so a broken frontend still fails the image build, but its
+# dist is NOT copied into the runtime image — only an empty marker file is, so
+# that BuildKit cannot prune this stage as unreferenced.
+# ---------------------------------------------------------------------------
+FROM frontend-deps AS frontend-check
+COPY frontend/ ./
+# vite.config.ts reads the app version from ../backend/app/__init__.py.
+COPY backend/app/__init__.py /opt/backend/app/__init__.py
+RUN npm run build && rm -rf dist && touch /opt/frontend-build-checked
+
+# ---------------------------------------------------------------------------
+# Stage 2: Python dependency resolution (uv -> /opt/venv)
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim-trixie AS backend-builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# The venv lives at /opt/venv, outside the /app source mount, so mounting the
+# backend tree cannot hide it. Built at its final path because venv scripts
+# carry absolute shebangs.
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=never
-WORKDIR /app
-# Resolve deps first (cached unless the lockfile changes). The project itself is
-# not installed (no [build-system]); it runs from source — mirrors CI's
-# `uv sync --no-install-project`.
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+WORKDIR /build/backend
+# The project itself is not installed (no [build-system]); it runs from the
+# mounted source — mirrors CI's `uv sync --no-install-project`.
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
-# Output: /app/.venv
+# Output: /opt/venv
 
 # ---------------------------------------------------------------------------
 # Stage 3: runtime
@@ -131,19 +151,33 @@ RUN set -eu; \
     command -v vainfo; \
     ffmpeg -hide_banner -version | head -n1
 
-WORKDIR /app
+# Python virtualenv (dependencies only; no Engram source).
+COPY --from=backend-builder /opt/venv /opt/venv
 
-# Python venv + application source.
-COPY --from=backend-builder /app/.venv /app/.venv
-COPY backend/ /app/
-# Bundled SPA. main.py serves it from "<main.py dir>/static" -> /app/app/static.
-COPY --from=frontend-builder /build/frontend/dist /app/app/static
+# Node 24 + npm, so the entrypoint can build the SPA from the mounted frontend
+# source. Taken from the same node:24-trixie-slim image the deps were installed
+# with, so native modules in node_modules match this runtime (trixie, same arch).
+COPY --from=frontend-deps /usr/local/bin/node /usr/local/bin/node
+COPY --from=frontend-deps /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version
+
+# Frontend dependencies, installed from the lockfile at build time so startup
+# needs no network and no `npm ci`.
+COPY --from=frontend-deps /opt/frontend/node_modules /opt/frontend/node_modules
+
+# Engram source is NOT copied: mount the backend tree at /app and the frontend
+# tree at /frontend (see docker-compose.yml). main.py serves the SPA from
+# "<main.py dir>/static" = /app/app/static, which the entrypoint fills.
+WORKDIR /app
 
 # Entrypoint + MakeMKV installer.
 COPY docker/entrypoint.sh docker/install-makemkv.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/install-makemkv.sh
 
-ENV PATH="/app/.venv/bin:$PATH" \
+ENV PATH="/opt/venv/bin:$PATH" \
+    VIRTUAL_ENV=/opt/venv \
     HOME=/config \
     HF_HOME=/config/.cache/huggingface \
     DATABASE_URL="sqlite+aiosqlite:////config/.engram/engram.db" \
@@ -156,6 +190,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 EXPOSE 8000
 VOLUME ["/config"]
+
+# Frontend compile-gate marker (last, so a frontend source change only
+# invalidates this tiny layer).
+COPY --from=frontend-check /opt/frontend-build-checked /opt/frontend/.build-checked
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

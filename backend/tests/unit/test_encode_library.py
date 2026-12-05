@@ -300,9 +300,7 @@ async def test_outside_the_domain_is_not_scanned(client, lib, tmp_path):
     assert body["totals"]["entries"] == 0
 
 
-async def test_library_outside_the_encode_domain_is_still_catalogued(
-    client, tmp_path, monkeypatch
-):
+async def test_library_outside_the_encode_domain_is_still_catalogued(client, tmp_path, monkeypatch):
     """The bug this guards: markers end up in the *library*, not the domain.
 
     The hook writes a source's marker next to the source and the curator then
@@ -399,9 +397,7 @@ async def test_two_shows_with_the_same_episode_name_do_not_cross_over(client, li
         "codec_class": "live_action_clean",
         "started_at": 1.0,
     }
-    monkeypatch.setattr(
-        encode_hook, "encoding_status", lambda: {"active": [live], "failed": []}
-    )
+    monkeypatch.setattr(encode_hook, "encoding_status", lambda: {"active": [live], "failed": []})
 
     body = (await client.get("/api/encoding/library")).json()
     # Keyed by source: both files share a name, which is the point of the test.
