@@ -26,6 +26,27 @@
 
 ---
 
+## This fork (mliradelc/engram) vs upstream (Jsakkos/engram)
+
+This is Max's homelab fork of [Jsakkos/engram](https://github.com/Jsakkos/engram). Its `main` branch carries the fork changes listed below; the upstream branch preserves the unmodified upstream line that `main` used to track. Feature branches (`feat/*`, `enc-01/*`) remain the working branches for individual changes. Everything documented upstream still applies unless a line below says otherwise.
+
+### Fork-only features
+
+- **Remote ASR** — opt-in, chunk-level transcription through any OpenAI-compatible `POST /audio/transcriptions` endpoint (Mistral Voxtral in this homelab); local Whisper remains the default. See [SPEC-remote-asr.md](SPEC-remote-asr.md).
+- **Custom OpenAI-compatible AI provider** — a `custom` provider with a configurable base URL for AI matching, kept alongside upstream's providers across upstream merges.
+- **Content-aware codec classifier + post-organize encode hook** — every successfully organized video is classified from the media itself and re-encoded in staging, never in the library: interlaced → deinterlace, telecined → inverse-telecine, animation → AV1, grainy live action → x265, clean live action → AV1. Video tracks and source bit depth are preserved, failures fail open, and markers make retries idempotent. Per-title class pins, forced retries and an encode progress panel are available. See [CODEC-CLASSIFIER.md](CODEC-CLASSIFIER.md) and [SPEC-movie-encode-hook.md](SPEC-movie-encode-hook.md).
+- **Hardware AV1 on Intel** — `av1_vaapi` for eligible classes when `ENGRAM_ENCODE_HWACCEL=1`, with a libsvtav1 fallback, serialisation through `ENGRAM_AV1_MAX_CONCURRENT`, a Debian 13 (trixie) base, a pinned iHD driver for Wildcat Lake, and arm64-safe Dockerfile guards. See [SPEC-048-live-action-clean-hw.md](SPEC-048-live-action-clean-hw.md), [SPEC-049-multiarch-vaapi-build.md](SPEC-049-multiarch-vaapi-build.md) and [BUILD-NOTES-ENC-01.md](BUILD-NOTES-ENC-01.md).
+- **Encode staging/publish controls** — `ENGRAM_ENCODE_PUBLISH_DIR` for the NAS handoff, per-rip staging destinations, a staging-domain gate and a 24 h encode timeout.
+- **Dependencies-only container image** — the published image carries dependencies only; backend and frontend source are bind-mounted, so a source edit needs a container restart, not an image rebuild. Only dependency changes trigger an image build. See [SPEC-051-app-source-volume.md](SPEC-051-app-source-volume.md).
+- **Container MakeMKV beta key refresher**, plus the [hardware gate audit](ENCODE-CLASS-AUDIT.md) and the `SPEC-*` design records in this repository root.
+
+### Branches and tags
+
+- `main` — the fork line; this is what clones and daily builds use.
+- `upstream` — the unmodified upstream line, preserved at the point where the fork took over `main`.
+- Feature branches — one change each, merged into the fork line after verification.
+- Fork releases use `v<version>-fork.N` tags (for example `v0.46.0-fork.2`); plain `vX.Y.Z` tags are upstream releases. Only a `v*` tag publishes a GHCR image — a branch push does not.
+
 ## Screenshots
 
 <table>
@@ -101,7 +122,7 @@ On macOS, download `engram-macos-arm64.tar.gz`. It runs natively on Apple Silico
 ### Option B: From source (all platforms)
 
 ```bash
-git clone https://github.com/Jsakkos/engram.git
+git clone https://github.com/mliradelc/engram.git
 cd engram
 
 # Backend
@@ -148,7 +169,7 @@ Open http://localhost:5173 in your browser. See the [installation guide](docs/ge
 Run Engram as a container with the optical drive passed through from the host:
 
 ```bash
-git clone https://github.com/Jsakkos/engram.git
+git clone https://github.com/mliradelc/engram.git
 cd engram
 # Set MAKEMKV_APP_KEY (and PUID/PGID) in docker-compose.yml, then:
 docker compose up -d
