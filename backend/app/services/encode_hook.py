@@ -112,7 +112,6 @@ import math
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -1356,6 +1355,17 @@ _STDERR_ERROR = re.compile(
 _FFMPEG_INTERRUPTED_RC = 255
 
 
+def _signal_label(num: int) -> str:
+    """Name a POSIX signal number via ``codec_classifier.posix_signal_name``.
+
+    One host-independent table for both modules (Windows' ``signal.Signals``
+    has no SIGKILL).  If the classifier cannot load, the bare number is still
+    an honest answer.
+    """
+    mod = _load_classifier()
+    return mod.posix_signal_name(num) if mod is not None else str(num)
+
+
 def _failure_reason(returncode: int | None, stderr: str | None) -> str:
     """Pick the panel's failure reason from ffmpeg's exit status and stderr.
 
@@ -1365,12 +1375,7 @@ def _failure_reason(returncode: int | None, stderr: str | None) -> str:
     that survived.  A signal death (negative return code) is named as such.
     """
     if returncode is not None and returncode < 0:
-        num = -returncode
-        try:
-            name = f" ({signal.Signals(num).name})"
-        except ValueError:
-            name = ""
-        head = f"ffmpeg killed by signal {num}{name}"
+        head = f"ffmpeg killed by signal {_signal_label(-returncode)}"
     elif returncode == _FFMPEG_INTERRUPTED_RC:
         head = f"ffmpeg exited {returncode} (interrupted by a signal)"
     else:
