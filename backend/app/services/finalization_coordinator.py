@@ -30,6 +30,7 @@ from app.services.matching_coordinator import (
     numbering_disagreement_reason,
     numbering_schemes_agree,
 )
+from app.services.move_progress import MoveProgressReporter, finish_if_success
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,44 @@ def _movie_encode_targets(
         context = _encode_context(job, row if row is not None else feature)
         targets[str(dest)] = {**(context or {}), "is_extra": True}
     return targets
+
+
+async def _encode_and_still_organizing(session, job, targets: dict[str, dict | None]) -> bool:
+    """Run the post-organize encode for each filed path, then re-check the job.
+
+    ``targets`` is ``_movie_encode_targets``' shape: path to encode context. The
+    caller must already have committed the title states: a Blu-ray encode runs
+    for hours and must not gate that commit (SPEC-047). Fail-open per file.
+    Returns False when a concurrent save moved the job off ORGANIZING during the
+    await; that save owns the state, so the caller must not complete (or fail)
+    the job over a stale snapshot (SPEC-047 guard).
+    """
+    if not targets:
+        return True
+    # Captured here, in async context: the worker thread has no loop.
+    _encode_loop = asyncio.get_running_loop()
+    for _path, _ctx in targets.items():
+        try:
+            await asyncio.to_thread(
+                encode_hook.after_organize,
+                _path,
+                context=_ctx,
+                loop=_encode_loop,
+            )
+        except Exception:  # noqa: BLE001 - the hook is fail-open
+            logger.error(
+                f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
+                exc_info=True,
+            )
+    await session.refresh(job)
+    if job.state != JobState.ORGANIZING:
+        logger.info(
+            f"Job {sanitize_log_value(job.id)}: movie organize finished after job "
+            f"reached {job.state.value} (concurrent save during encode await) — "
+            f"skipping completion"
+        )
+        return False
+    return True
 
 
 _MATCHER_REFUSAL_CODES = {REFERENCES_UNREADABLE_ERROR_CODE, AUDIO_LANGUAGE_ERROR_CODE}
@@ -625,6 +664,23 @@ class FinalizationCoordinator:
         # Library paths of already-filed tracks that a re-match skipped, per job.
         self._left_as_filed: dict[int, list[str]] = {}
 
+    def _move_progress_reporter(
+        self, job_id: int, title_index: int | None, source_name: str
+    ) -> MoveProgressReporter:
+        """A ``move_progress`` reporter for one organize call, built in async context.
+
+        Must be called on the event loop (it captures the running loop) and BEFORE
+        ``asyncio.to_thread``: the organizer invokes it from the worker thread.
+        Pair with ``finish_if_success`` once the organize call returns.
+        """
+        return MoveProgressReporter(
+            job_id,
+            title_index,
+            source_name,
+            broadcaster=self._broadcaster,
+            note_activity=self._note_activity,
+        )
+
     def note_left_as_filed(self, job_id: int, organized_paths: list[str]) -> None:
         """Remember filed tracks a re-match skipped, for the completion check to report."""
         self._left_as_filed[job_id] = organized_paths
@@ -999,6 +1055,9 @@ class FinalizationCoordinator:
 
         job.progress_percent = 100.0
         job.error_message = None
+        # A completed job must not keep displaying a stale failure reason
+        # (e.g. "N title(s) failed to organize") from an earlier review park.
+        job.review_reason = None
         db_config = await get_db_config()
         _lib_path = _library_path_for_job(job, "tv")
         job.final_path = str(
@@ -1608,6 +1667,9 @@ class FinalizationCoordinator:
             # Per title: a code from a corpus numbered unlike the TMDB roster is not
             # a coordinate the episode group can resolve, so it keeps aired numbering.
             _title_ordering = _ordering_for_title(cap["match_details"], ordering, _namespace)
+            _move_reporter = self._move_progress_reporter(
+                job_id, cap["title_index"], source_file.name
+            )
 
             if is_extra:
                 # Mirror the review path (apply_review / process_matched_titles):
@@ -1626,6 +1688,7 @@ class FinalizationCoordinator:
                     tmdb_id=_tmdb_id_str,
                     year=_tmdb_year,
                     conflict_resolution=_tv_conflict_strategy(cap.get("conflict_resolution")),
+                    progress_callback=_move_reporter,
                 )
             elif _lib_path:
                 org_result = await asyncio.to_thread(
@@ -1640,6 +1703,7 @@ class FinalizationCoordinator:
                     episode_group_id=ordering_group_id,
                     year=_tmdb_year,
                     episode_namespace=_namespace,
+                    progress_callback=_move_reporter,
                 )
             else:
                 org_result = await asyncio.to_thread(
@@ -1653,7 +1717,9 @@ class FinalizationCoordinator:
                     year=_tmdb_year,
                     conflict_resolution=_tv_conflict_strategy(cap["conflict_resolution"]),
                     episode_namespace=_namespace,
+                    progress_callback=_move_reporter,
                 )
+            await finish_if_success(_move_reporter, org_result)
 
             # Classification is independent of the file move: a failed extra still
             # IS an extra and must keep is_extra=True so the episode re-match loop
@@ -1965,6 +2031,13 @@ class FinalizationCoordinator:
                         _conflict = await _movie_conflict_strategy(title.conflict_resolution)
 
                         _lib_path = _library_path_for_job(job, "movie")
+                        # This POST blocks for the whole move (tens of minutes for a
+                        # Blu-ray onto a NAS share), so a proxy in front of Engram
+                        # may 504 the request while the move carries on and is
+                        # verified here. The dashboard follows move_progress instead.
+                        _move_reporter = self._move_progress_reporter(
+                            job_id, title.title_index, source_file.name
+                        )
                         if _lib_path or _is_import:
                             # For an import the kept unselected files sit beside the
                             # chosen one; an empty extras list stops the folder scan
@@ -1984,6 +2057,7 @@ class FinalizationCoordinator:
                                     if _is_import
                                     else None
                                 ),
+                                progress_callback=_move_reporter,
                             )
                         else:
                             org_result = await asyncio.to_thread(
@@ -1996,7 +2070,9 @@ class FinalizationCoordinator:
                                 edition=_edition,
                                 already_clean=_already_clean,
                                 conflict_resolution=_conflict,
+                                progress_callback=_move_reporter,
                             )
+                        await finish_if_success(_move_reporter, org_result)
 
                         if org_result.get("skipped"):
                             # "skip" keeps the library copy and leaves this rip in
@@ -2058,18 +2134,15 @@ class FinalizationCoordinator:
                                 extras_mapping,
                                 [title, *kept_extras],
                             )
+                            # Title states durable before the hours-long encode; the
+                            # job completes only after it, unless a concurrent save
+                            # moved it on meanwhile (SPEC-047/049/050).
+                            session.add(job)
                             await session.commit()
-                            # Encode after the state is durable, as the TV paths do: a
-                            # long encode must not gate the commit.
-                            for _encode_path, _encode_ctx in _encode_targets.items():
-                                # Captured here, in async context: the worker thread has no loop.
-                                _encode_loop = asyncio.get_running_loop()
-                                await asyncio.to_thread(
-                                    encode_hook.after_organize,
-                                    _encode_path,
-                                    context=_encode_ctx,
-                                    loop=_encode_loop,
-                                )
+                            if not await _encode_and_still_organizing(
+                                session, job, _encode_targets
+                            ):
+                                return
                             await self._state_machine.transition_to_completed(job, session)
                             logger.info(f"Organized movie: {org_result['main_file']}")
                         elif org_result.get("error_code") == "FILE_EXISTS":
@@ -2158,6 +2231,13 @@ class FinalizationCoordinator:
             if not await self._state_machine.transition_to_organizing(job, session):
                 raise ValueError("Only a movie job awaiting review can be filed as extras")
 
+            # One running byte count across every file filed: the call is one
+            # unit for the client, so it reports under the first title's index.
+            _move_reporter = self._move_progress_reporter(
+                job_id,
+                titles[0].title_index,
+                files[0].name if len(files) == 1 else f"{len(files)} extras",
+            )
             try:
                 result = await asyncio.to_thread(
                     organizer.organize_movie_extras,
@@ -2167,7 +2247,9 @@ class FinalizationCoordinator:
                     _lib_path,
                     tmdb_id=_tmdb_id,
                     already_clean=_already_clean,
+                    progress_callback=_move_reporter,
                 )
+                await finish_if_success(_move_reporter, result)
             except Exception as e:
                 # Anything outside the organizer's own guarded move (reading the
                 # naming config, say) must not leave the job stranded in ORGANIZING.
@@ -2209,15 +2291,8 @@ class FinalizationCoordinator:
             if not result["success"]:
                 await session.commit()
                 # The moved titles are durable before their encode is queued.
-                for _encode_path, _encode_ctx in _encode_targets.items():
-                    # Captured here, in async context: the worker thread has no loop.
-                    _encode_loop = asyncio.get_running_loop()
-                    await asyncio.to_thread(
-                        encode_hook.after_organize,
-                        _encode_path,
-                        context=_encode_ctx,
-                        loop=_encode_loop,
-                    )
+                if not await _encode_and_still_organizing(session, job, _encode_targets):
+                    return len(moved)
                 await self._state_machine.transition_to_failed(
                     job, session, error_message=result["error"]
                 )
@@ -2227,17 +2302,12 @@ class FinalizationCoordinator:
             job.final_path = str(result["extras_dir"])
             job.progress_percent = 100.0
             job.error_message = None
+            # Title states durable first; complete only after the encodes return,
+            # so the curator never sees a COMPLETED job over an un-encoded file.
+            session.add(job)
             await session.commit()
-            # Encode after the state is durable, as the TV paths do.
-            for _encode_path, _encode_ctx in _encode_targets.items():
-                # Captured here, in async context: the worker thread has no loop.
-                _encode_loop = asyncio.get_running_loop()
-                await asyncio.to_thread(
-                    encode_hook.after_organize,
-                    _encode_path,
-                    context=_encode_ctx,
-                    loop=_encode_loop,
-                )
+            if not await _encode_and_still_organizing(session, job, _encode_targets):
+                return len(moved)
             await self._state_machine.transition_to_completed(job, session)
             logger.info(f"Filed {len(moved)} title(s) as extras in {result['extras_dir']}")
             return len(moved)
@@ -2402,6 +2472,11 @@ class FinalizationCoordinator:
 
         extra_index = 1
         for disc_title in resolved_titles:
+            # The encode await below can suspend this sweep for hours; a
+            # concurrent save may have completed this title since the list was
+            # loaded. Re-read it so the skip-check sees current state, not the
+            # pre-encode snapshot (SPEC-047).
+            await session.refresh(disc_title)
             if disc_title.output_filename and disc_title.matched_episode != "skip":
                 # Skip already-organized titles
                 if disc_title.state == TitleState.COMPLETED and disc_title.organized_to:
@@ -2416,6 +2491,9 @@ class FinalizationCoordinator:
                     # a coordinate the episode group can resolve, so it keeps aired numbering.
                     _title_ordering = _ordering_for_title(
                         disc_title.match_details, ordering, job.episode_namespace
+                    )
+                    _move_reporter = self._move_progress_reporter(
+                        job_id, disc_title.title_index, source_file.name
                     )
                     if disc_title.matched_episode == "extra":
                         org_result = await asyncio.to_thread(
@@ -2432,6 +2510,7 @@ class FinalizationCoordinator:
                             conflict_resolution=_tv_conflict_strategy(
                                 disc_title.conflict_resolution
                             ),
+                            progress_callback=_move_reporter,
                         )
                         extra_index += 1
                     else:
@@ -2448,6 +2527,7 @@ class FinalizationCoordinator:
                                 episode_group_id=ordering_group_id,
                                 year=_tmdb_year,
                                 episode_namespace=job.episode_namespace,
+                                progress_callback=_move_reporter,
                             )
                         else:
                             org_result = await asyncio.to_thread(
@@ -2463,7 +2543,9 @@ class FinalizationCoordinator:
                                     disc_title.conflict_resolution
                                 ),
                                 episode_namespace=job.episode_namespace,
+                                progress_callback=_move_reporter,
                             )
+                    await finish_if_success(_move_reporter, org_result)
                     if org_result["success"]:
                         success_count += 1
                         disc_title.organized_from = source_file.name
@@ -2534,6 +2616,22 @@ class FinalizationCoordinator:
                     missing_files.append(source_file.name)
                     logger.warning(f"Source file not found: {source_file}")
 
+        # The encode await above can suspend this sweep for hours. If another
+        # path (a concurrent review save) already moved the job to a terminal
+        # state in that window, this sweep is stale: its counters describe a
+        # world that no longer exists. Do not demote or re-complete the job;
+        # the other path owns its state now. (The state machine validates
+        # against the in-memory job.state, so without this re-read a stale
+        # ORGANIZING snapshot would pass validation and overwrite COMPLETED.)
+        await session.refresh(job)
+        if job.state != JobState.ORGANIZING:
+            logger.info(
+                f"Job {job_id}: sweep finished after job reached "
+                f"{job.state.value} (concurrent save during encode await) — "
+                f"skipping terminal decision"
+            )
+            return
+
         failure_total = len(organize_errors) + len(missing_files)
         if conflict_count > 0:
             await self._state_machine.transition_to_review(
@@ -2573,8 +2671,9 @@ class FinalizationCoordinator:
         ``decisions`` is a list of ``{"title_id", "episode_code", "edition"}``
         dicts. For TV, every decision is recorded first, then the job is
         finalized once — so bulk "mark as extra" organizes without FILE_EXISTS
-        collisions. Movies stay single-title: each decision runs the proven
-        ``apply_review`` path.
+        collisions. Movies stay single-title: exactly one decision, run through
+        the proven ``apply_review`` path; a movie batch of more than one raises
+        ``ValueError`` (SPEC-050).
         """
         # An empty batch is a no-op — never let it sweep an already-resolved
         # disc into finalization.
@@ -2620,9 +2719,21 @@ class FinalizationCoordinator:
                 await self._finalize_tv_if_resolved(session, job)
                 return
 
-        # Movies are single-title selection: apply via the proven single-title
-        # path, stopping once the job leaves review — the first accepted version
-        # finalizes the job, so later decisions would run on a non-review job.
+        # Movies are single-title selection. The first non-discard decision makes
+        # its title the feature and finalizes the job, so every decision after it
+        # used to be dropped without a word, which is how an "extras, skip the
+        # feature" batch filed an extra as the movie and lost the rest (SPEC-050).
+        # Refuse loudly instead; the review page only ever sends one movie
+        # decision, through POST /review.
+        if len(decisions) > 1:
+            raise ValueError(
+                "Movie review is single-title: send one decision per request. "
+                "To file extras without a feature, discard the feature title(s) and "
+                "use POST /api/jobs/{id}/review/file-as-extras."
+            )
+
+        # Apply via the proven single-title path, stopping once the job leaves
+        # review.
         for decision in decisions:
             async with async_session() as session:
                 current = await session.get(DiscJob, job_id)
@@ -2669,6 +2780,13 @@ class FinalizationCoordinator:
             extra_index = 1
 
             for disc_title in matched_titles:
+                # The encode await below can suspend this sweep for hours, and the
+                # query above filtered COMPLETED titles only at load time. Re-read
+                # the title and skip it if a concurrent save organized it since
+                # (SPEC-047), so it is neither re-organized nor re-encoded.
+                await session.refresh(disc_title)
+                if disc_title.state == TitleState.COMPLETED and disc_title.organized_to:
+                    continue
                 if not disc_title.output_filename:
                     continue
 
@@ -2684,6 +2802,9 @@ class FinalizationCoordinator:
                 _title_ordering = _ordering_for_title(
                     disc_title.match_details, ordering, job.episode_namespace
                 )
+                _move_reporter = self._move_progress_reporter(
+                    job_id, disc_title.title_index, source_file.name
+                )
                 if disc_title.matched_episode == "extra":
                     org_result = await asyncio.to_thread(
                         organize_tv_extras,
@@ -2697,6 +2818,7 @@ class FinalizationCoordinator:
                         tmdb_id=_tmdb_id_str,
                         year=_tmdb_year,
                         conflict_resolution=_tv_conflict_strategy(disc_title.conflict_resolution),
+                        progress_callback=_move_reporter,
                     )
                     extra_index += 1
                 else:
@@ -2713,6 +2835,7 @@ class FinalizationCoordinator:
                             episode_group_id=ordering_group_id,
                             year=_tmdb_year,
                             episode_namespace=job.episode_namespace,
+                            progress_callback=_move_reporter,
                         )
                     else:
                         org_result = await asyncio.to_thread(
@@ -2728,7 +2851,9 @@ class FinalizationCoordinator:
                                 disc_title.conflict_resolution
                             ),
                             episode_namespace=job.episode_namespace,
+                            progress_callback=_move_reporter,
                         )
+                await finish_if_success(_move_reporter, org_result)
 
                 if org_result["success"]:
                     success_count += 1
@@ -2806,6 +2931,20 @@ class FinalizationCoordinator:
                 )
             )
             unresolved = unresolved_result.scalars().all()
+
+            # Same guard as _finalize_tv_if_resolved: this sweep may have
+            # resumed hours later after a concurrent save finished the job.
+            await session.refresh(job)
+            if job.state == JobState.COMPLETED:
+                logger.info(
+                    f"Job {job_id}: process_matched_titles finished after the "
+                    f"job was already completed — skipping completion"
+                )
+                return {
+                    "organized": success_count,
+                    "conflicts": conflict_count,
+                    "unresolved": len(unresolved),
+                }
 
             # A title whose move failed still has a matched_episode, so the
             # "unresolved" query above cannot see it. Without failure_count the

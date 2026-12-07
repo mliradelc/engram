@@ -42,12 +42,12 @@ from app.core.sentinel import DriveMonitor
 from app.database import async_session
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
 from app.models.disc_job import ContentType, DiscTitle, TitleState, start_rip_refusal
-from app.services import encode_hook
 from app.services.backup_reconcile import ReconcileOutcome, reconcile_titles
 from app.services.cleanup_service import CleanupService
 from app.services.event_broadcaster import EventBroadcaster
 from app.services.finalization_coordinator import (
     FinalizationCoordinator,
+    _encode_and_still_organizing,
     _library_path_for_job,
     _merge_match_details,
     _movie_conflict_strategy,
@@ -75,6 +75,7 @@ from app.services.matching_coordinator import (
     STRICT_SCAN_POINTS,
     MatchingCoordinator,
 )
+from app.services.move_progress import MoveProgressReporter, finish_if_success
 from app.services.ripping_helpers import (
     SpeedCalculator,
     expected_native_index,
@@ -4456,6 +4457,7 @@ class JobManager:
                 _selected = ripped_titles[0]
             _edition = _selected.edition if _selected else None
             _selected_id = _selected.id if _selected else None
+            _selected_title_index = _selected.title_index if _selected else None
             # Extras discarded under extras_policy "skip" carry the policy's own
             # marker (`_apply_movie_extras_policy`); their rips stay in staging
             # rather than being swept into Extras/ by the organizer's folder scan
@@ -4490,6 +4492,15 @@ class JobManager:
 
         await ws_manager.broadcast_job_update(job_id, JobState.ORGANIZING.value)
 
+        # Built here, on the loop, before to_thread: the organizer reports from
+        # its worker thread and hands each sample back to this loop.
+        _move_reporter = MoveProgressReporter(
+            job_id,
+            _selected_title_index,
+            (_main_file or output_dir).name,
+            broadcaster=event_broadcaster,
+            note_activity=self._note_activity,
+        )
         if _lib_path is None and not import_files:
             organize_result = await asyncio.to_thread(
                 movie_organizer.organize,
@@ -4502,6 +4513,7 @@ class JobManager:
                 already_clean=_already_clean,
                 conflict_resolution=_conflict,
                 move_extras=_move_extras,
+                progress_callback=_move_reporter,
             )
         else:
             organize_result = await asyncio.to_thread(
@@ -4516,7 +4528,9 @@ class JobManager:
                 edition=_edition,
                 already_clean=_already_clean,
                 extra_files=_extra_files,
+                progress_callback=_move_reporter,
             )
+        await finish_if_success(_move_reporter, organize_result)
 
         async with async_session() as session:
             job = await session.get(DiscJob, job_id)
@@ -4612,18 +4626,14 @@ class JobManager:
                     extras_mapping,
                     _all_titles,
                 )
+                # Encode after the title state is durable: a Blu-ray encode runs for
+                # hours and must not gate the commit (SPEC-047, mirrored from the TV
+                # paths in finalization_coordinator). Fail-open per file; if a
+                # concurrent save moved the job on during the await, it owns the
+                # state now: do not re-complete it over a stale ORGANIZING snapshot.
                 await session.commit()
-                # Encode after the state is durable, as the TV paths do: a long encode
-                # must not gate the commit.
-                for _encode_path, _encode_ctx in _encode_targets.items():
-                    # Captured here, in async context: the worker thread has no loop.
-                    _encode_loop = asyncio.get_running_loop()
-                    await asyncio.to_thread(
-                        encode_hook.after_organize,
-                        _encode_path,
-                        context=_encode_ctx,
-                        loop=_encode_loop,
-                    )
+                if not await _encode_and_still_organizing(session, job, _encode_targets):
+                    return
 
                 await state_machine.transition_to_completed(job, session)
                 logger.info(f"Job {safe_job} completed: {organize_result['main_file']}")
@@ -4860,7 +4870,9 @@ class JobManager:
         """
         from app.services.config_service import get_config
 
-        if not (await get_config()).always_review:
+        # getattr: some callers' tests stub get_config with a partial namespace;
+        # a missing field means the default (off).
+        if not getattr(await get_config(), "always_review", False):
             return False
         feature = next((t for t in ripped_titles if t.is_selected), None)
         if feature is None and ripped_titles:

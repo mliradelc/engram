@@ -455,6 +455,16 @@ class ReviewBatchRequest(BaseModel):
     decisions: list[ReviewDecision] = Field(..., min_length=1)
 
 
+class ProcessRequest(BaseModel):
+    """Body of the non-blocking ``POST /jobs/{id}/process`` (SPEC-052).
+
+    Same decision shape as the batch; empty means "just process what is
+    already matched", which the legacy ``/process-matched`` call did.
+    """
+
+    decisions: list[ReviewDecision] = Field(default_factory=list)
+
+
 def _history_job_dict(j: DiscJob) -> dict:
     """Serialize a job into the HistoryJobResponse dict shape."""
     return {
@@ -1768,7 +1778,20 @@ async def submit_review(
     review: ReviewRequest,
     job: DiscJob = Depends(get_job_or_404),
 ) -> dict:
-    """Submit a review decision for a title."""
+    """Submit a review decision for a title.
+
+    The organize runs inside this request, so it blocks for the whole file move.
+    Moving a Blu-ray from local staging onto a network library share is a
+    cross-device copy that can take tens of minutes, and a reverse proxy in front
+    of Engram may answer 504 Gateway Time-out before it ends. **A 504 from a
+    proxying gateway here does not mean the save failed**: the move carries on
+    server-side, ``move_media_file`` checks the destination's byte length against
+    the source's before it deletes the staging file (a mismatch removes the
+    partial copy and fails the title instead), and progress is broadcast as
+    ``move_progress`` messages, ending with ``done: true`` once verified. Check
+    the job's state, not this response. See docs/troubleshooting.md ("Saving a review
+    shows 504 Gateway Time-out") and docs/architecture/websocket.md (``move_progress``).
+    """
     if job.state != JobState.REVIEW_NEEDED:
         raise HTTPException(status_code=400, detail="Job is not awaiting review")
 
@@ -2150,6 +2173,84 @@ async def process_matched_titles(job: DiscJob = Depends(get_job_or_404)) -> dict
 
     result = await job_manager.process_matched_titles(job.id)
     return {"status": "processed", "job_id": job.id, **result}
+
+
+@router.post("/jobs/{job_id}/process", status_code=202)
+async def start_process_operation(
+    req: ProcessRequest,
+    job: DiscJob = Depends(get_job_or_404),
+):
+    """Apply review decisions and organize matched titles WITHOUT blocking (SPEC-052).
+
+    Answers 202 with ``{job_id, operation_id, status: "running"}`` before any
+    decision is applied or any file is touched; the work runs in a background
+    task (``app/services/review_operation.py``) through the same paths as
+    ``/review/batch`` + ``/process-matched``. Follow it with
+    ``GET /jobs/{id}/operation`` or the ``operation_progress`` WS message, and
+    ``move_progress`` for the bytes. This exists because those blocking calls
+    outlive a reverse proxy's timeout on a large cross-device move (504).
+
+    One running operation per job: a duplicate answers 409 with the running
+    ``operation_id``. A job already COMPLETED/ORGANIZING answers 202 with a
+    terminal snapshot. A movie batch of more than one decision is refused (422),
+    as ``apply_review_batch`` would (SPEC-050).
+    """
+    from app.services.review_operation import review_operations
+
+    # No await from here to start(): the check and the registration are atomic
+    # on the event loop, so two concurrent POSTs cannot both start an organize.
+    active = review_operations.active_for(job.id)
+    if active is not None:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "A process operation is already running for this job",
+                "job_id": job.id,
+                "operation_id": active.operation_id,
+                "status": active.status,
+                "stage": active.stage,
+            },
+        )
+
+    if job.state in (JobState.COMPLETED, JobState.ORGANIZING):
+        op = review_operations.record_terminal(
+            job.id,
+            job.state.value,
+            "Job already completed"
+            if job.state == JobState.COMPLETED
+            else "Job is already organizing",
+        )
+        return {**op.snapshot(), "job_id": job.id}
+    if job.state != JobState.REVIEW_NEEDED:
+        raise HTTPException(status_code=400, detail="Job is not awaiting review")
+    if job.content_type == ContentType.MOVIE and len(req.decisions) > 1:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Movie review is single-title: send one decision per request. "
+                "To file extras without a feature, discard the feature title(s) and "
+                "use POST /api/jobs/{id}/review/file-as-extras."
+            ),
+        )
+
+    decisions = [d.model_dump() for d in req.decisions]
+    op = review_operations.start(job.id, decisions)
+    return {"job_id": job.id, "operation_id": op.operation_id, "status": "running"}
+
+
+@router.get("/jobs/{job_id}/operation")
+async def get_process_operation(job_id: int, operation_id: str | None = None) -> dict:
+    """Latest Process operation for a job (or ``?operation_id=``).
+
+    The registry is in memory, so after a backend restart this answers 200
+    with ``status: "unknown"`` and the client falls back to the job's state.
+    """
+    from app.services.review_operation import review_operations, unknown_operation
+
+    op = review_operations.get(job_id, operation_id)
+    if op is None:
+        return unknown_operation(job_id, operation_id)
+    return op.snapshot()
 
 
 @router.get("/config", response_model=ConfigResponse)
