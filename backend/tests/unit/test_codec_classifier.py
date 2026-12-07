@@ -40,6 +40,14 @@ def _clear_encoder_caches() -> None:
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg/ffprobe not installed")
+# The fake ffmpeg/ffprobe are extensionless ``#!/bin/sh`` scripts and the
+# interrupted-probe cases rely on negative (signal) exit codes; Windows can run
+# neither.  The same behaviour is exercised on the Linux CI leg.
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="fake #!/bin/sh ffmpeg/ffprobe tools and negative signal exits are POSIX-only; "
+    "the same behaviour is exercised on the Linux CI leg",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +137,7 @@ def test_malformed_context_never_raises(ctx):
     assert cc.classify(probe(), ctx).class_name == cc.LIVE_ACTION_CLEAN
 
 
+@posix_only
 def test_plan_for_file_on_a_missing_file_returns_the_default():
     plan = cc.plan_for_file("/nonexistent/definitely-not-here.mkv", {"content_type": "tv"})
     # An unprobeable file is undecided, which deinterlaces.
@@ -1837,6 +1846,7 @@ def fake_tools(tmp_path, monkeypatch):
     return mode
 
 
+@posix_only
 def test_run_names_each_of_the_three_outcomes(fake_tools, monkeypatch, tmp_path):
     fake_tools("progressive")
     assert cc._run(["ffmpeg"]).outcome == cc.PROBE_OK
@@ -1867,6 +1877,7 @@ def test_255_is_an_interruption_only_for_ffmpeg(monkeypatch):
     assert cc._run(["/usr/bin/ffmpeg", "x"]).outcome == cc.PROBE_ABORTED
 
 
+@posix_only
 def test_a_successful_progressive_idet_is_still_a_real_answer(fake_tools):
     # The control: the same source with a probe that completes is classified
     # exactly as before (no grain/animation measured -> the default class).
@@ -1877,6 +1888,7 @@ def test_a_successful_progressive_idet_is_still_a_real_answer(fake_tools):
     assert plan.evidence["interlaced"] == "no"
 
 
+@posix_only
 def test_an_idet_that_fails_on_the_file_still_means_undecided_or_field_order(fake_tools, caplog):
     # A non-zero exit is the source's answer ("cannot decode here"): no idet
     # evidence, field_order decides, and the failure is logged, not hidden.
@@ -1887,6 +1899,7 @@ def test_an_idet_that_fails_on_the_file_still_means_undecided_or_field_order(fak
     assert "idet failed on every sample" in caplog.text
 
 
+@posix_only
 @pytest.mark.parametrize(
     ("mode", "detail"),
     [
@@ -1924,6 +1937,7 @@ def test_missing_binaries_never_yield_a_verdict(tmp_path, monkeypatch):
         cc._probe_idet("/any/source.mkv", [1.0])
 
 
+@posix_only
 def test_an_interrupted_pixel_probe_does_not_default_the_class(fake_tools, monkeypatch):
     # The observed failure: idet completes, the pixel probe is killed, and the
     # class used to fall to live_action_clean for want of grain/animation.

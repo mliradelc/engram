@@ -139,7 +139,6 @@ import json
 import logging
 import os
 import re
-import signal
 import statistics
 import subprocess
 import tempfile
@@ -1077,11 +1076,34 @@ class ProbeRun:
         return self.outcome == PROBE_ABORTED
 
 
-def _signal_name(num: int) -> str:
-    try:
-        return f"{num} ({signal.Signals(num).name})"
-    except ValueError:
-        return str(num)
+# POSIX signal numbers that are the same on Linux, macOS and the BSDs.  Fixed
+# here rather than read from ``signal.Signals``: that enum is the *host's*
+# table, and Windows' has no SIGKILL/SIGHUP/..., so a signal death reported
+# through it would lose its name.  Numbers that differ between Unixes (SIGBUS,
+# SIGUSR1, ...) are deliberately left out and print bare.
+_POSIX_SIGNAL_NAMES = {
+    1: "SIGHUP",
+    2: "SIGINT",
+    3: "SIGQUIT",
+    4: "SIGILL",
+    5: "SIGTRAP",
+    6: "SIGABRT",
+    8: "SIGFPE",
+    9: "SIGKILL",
+    11: "SIGSEGV",
+    13: "SIGPIPE",
+    14: "SIGALRM",
+    15: "SIGTERM",
+}
+
+
+def posix_signal_name(num: int) -> str:
+    """``9`` -> ``"9 (SIGKILL)"``; a number outside the table stays bare (``"250"``).
+
+    Pure and host-independent; ``encode_hook`` reuses it for ffmpeg's exit status.
+    """
+    name = _POSIX_SIGNAL_NAMES.get(num)
+    return f"{num} ({name})" if name else str(num)
 
 
 def _run(cmd: list[str], timeout: float | None = None) -> ProbeRun:
@@ -1097,7 +1119,7 @@ def _run(cmd: list[str], timeout: float | None = None) -> ProbeRun:
     rc = cp.returncode
     out, err = cp.stdout or b"", cp.stderr or b""
     if rc is not None and rc < 0:
-        detail = f"killed by signal {_signal_name(-rc)}"
+        detail = f"killed by signal {posix_signal_name(-rc)}"
         return ProbeRun(name, PROBE_ABORTED, rc, out, err, detail)
     if rc == FFMPEG_INTERRUPTED_RC and name.startswith("ffmpeg"):
         detail = f"exited {rc} (interrupted by a signal)"
