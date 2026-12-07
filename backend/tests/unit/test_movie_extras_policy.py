@@ -29,6 +29,7 @@ config_service_module = importlib.import_module("app.services.config_service")
 @pytest.fixture
 def policy(monkeypatch):
     cfg = SimpleNamespace(
+        always_review=False,
         conflict_resolution_default="ask",
         extras_policy="keep",
         analyst_movie_min_duration=4800,
@@ -298,7 +299,10 @@ class TestAlwaysReviewMovieGate:
         job = await _job(job_id)
         assert job.state == JobState.REVIEW_NEEDED
         assert "Manual review" in job.review_reason
-        broadcasts.assert_any_await(job_id, JobState.REVIEW_NEEDED.value)
+        # Upstream's #937 gate also carries the reason as a kwarg.
+        assert any(
+            c.args[:2] == (job_id, JobState.REVIEW_NEEDED.value) for c in broadcasts.await_args_list
+        )
 
     async def test_off_auto_completes_as_before(
         self,

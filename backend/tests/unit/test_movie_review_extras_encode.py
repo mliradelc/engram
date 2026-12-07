@@ -329,8 +329,12 @@ class TestFileAsExtrasEncodes:
         with _library_cfg(tmp_path / "lib"):
             await _make_coord().file_movie_as_extras(job_id)
 
+        # The failed move is never encoded. The sibling that did land is filed in
+        # the library and a retry skips COMPLETED titles, so it is encoded now or
+        # never (upstream's rule, kept on merge); the job still ends FAILED.
         assert not any("BONUS_t03" in c[0] or c[0].endswith("Extra 2.mkv") for c in hook_calls)
-        assert hook_calls == []
+        assert len(hook_calls) == 1
+        assert hook_calls[0][0].endswith("Extra 1.mkv")
         assert (await _job(job_id)).state == JobState.FAILED
 
     async def test_hook_raising_still_completes_and_leaves_files(

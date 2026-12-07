@@ -21,8 +21,8 @@ Class set (six, evaluated in this order; first match wins)
                          x265 when the HDR title is also heavily grained
 ``animation``            flat regions, small palette        -> AV1, no grain synth
 ``live_action_grainy``   high measured grain                -> x265 10-bit
-``live_action_clean``    everything else (the safe default) -> AV1 10-bit,
-                         light grain synthesis
+``live_action_clean``    everything else (the safe default) -> AV1, no grain
+                         synth (hardware-eligible)
 
 Why this set: each class differs in a decision that changes the *command*, not
 just a number.  Interlacing decides the deinterlace filter; HDR decides
@@ -77,8 +77,12 @@ Where this module deliberately departs from a source:
   grain-free content) rather than Encode Wiki's ~4.  10-bit output already
   covers the gradient-banding argument for 4; 0 also avoids the SVT compute
   warning and decoder-compat risk.  Revisit if banding shows up in anime.
-* Clean live action uses ``film-grain=4`` (JET's dither argument), not the 8
-  recommended for *normally grainy* film: the class is defined as low grain.
+* Clean live action uses ``film-grain=0`` (SPEC-048), not JET's dither
+  argument for 4 nor the 8 recommended for *normally grainy* film: the class is
+  defined as low grain, and without synthesis it can run on the av1_vaapi
+  hardware ladder.  On a 30 s 1080p action segment the hardware encode scored
+  SSIM 0.9658 vs 0.9744 for the grain-4 software encode, which the principal
+  judged visually imperceptible (2026-12-01); his verdict overrules the gap.
 * Grainy live action goes to **x265**, not AV1: with ``film-grain-denoise=0``
   SVT keeps real grain and pays for it, and the community puts the AV1 /
   x265 crossover for detail retention around CRF 20.  AV1 with denoise on was
@@ -663,9 +667,11 @@ def _plan_for_class(
             evidence=ev,
         )
 
-    # live_action_clean (also the safe default for any unknown name)
+    # live_action_clean (also the safe default for any unknown name).  No grain
+    # synthesis (SPEC-048): the class is defined as low grain, and film-grain=0
+    # makes it eligible for the av1_vaapi ladder (principal-approved 2026-12-01).
     crf = 23 if res == "sd" else 24  # JET: SD sources want a lower CRF
-    req, opt = _av1_base(res, grain=4 if grain_ok else 0, vb_strength=2)
+    req, opt = _av1_base(res, grain=0, vb_strength=2)
     return CodecPlan(
         LIVE_ACTION_CLEAN,
         "av1",

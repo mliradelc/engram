@@ -15,6 +15,7 @@ from sqlmodel import select
 from app.api.websocket import manager as ws_manager
 from app.core.episode_codes import canonical_assignment_code, normalize_episode_code
 from app.core.languages import language_name
+from app.core.media_formats import glob_media
 from app.core.organizer import check_library_writable
 from app.core.security import sanitize_log_value
 from app.database import async_session
@@ -60,6 +61,69 @@ def _encode_context(job, disc_title) -> dict | None:
         }
     except Exception:  # noqa: BLE001 - a hint must never break filing
         return None
+
+
+def _movie_encode_targets(
+    job, feature, main_file, extras_mapping, titles
+) -> dict[str, dict | None]:
+    """Every video a movie organize reported as filed, mapped to its encode context.
+
+    Keyed by path so one file is queued once; the feature comes first. Built only
+    from what the organizer *reported* (``main_file`` and ``extras_mapping``), never
+    from a title's ``output_filename``, which may name a rip deleted before filing.
+    An extra keeps its own title's context when a row matches its source name;
+    one the organizer's folder scan swept in with no row borrows the feature's.
+    Either way the hint says ``is_extra``.
+    """
+    targets: dict[str, dict | None] = {}
+    if main_file:
+        targets[str(main_file)] = _encode_context(job, feature)
+    by_name = {Path(t.output_filename).name: t for t in titles if t.output_filename}
+    for name, dest in (extras_mapping or {}).items():
+        if not dest or str(dest) in targets:
+            continue
+        row = by_name.get(name)
+        context = _encode_context(job, row if row is not None else feature)
+        targets[str(dest)] = {**(context or {}), "is_extra": True}
+    return targets
+
+
+async def _encode_and_still_organizing(session, job, targets: dict[str, dict | None]) -> bool:
+    """Run the post-organize encode for each filed path, then re-check the job.
+
+    ``targets`` is ``_movie_encode_targets``' shape: path to encode context. The
+    caller must already have committed the title states: a Blu-ray encode runs
+    for hours and must not gate that commit (SPEC-047). Fail-open per file.
+    Returns False when a concurrent save moved the job off ORGANIZING during the
+    await; that save owns the state, so the caller must not complete (or fail)
+    the job over a stale snapshot (SPEC-047 guard).
+    """
+    if not targets:
+        return True
+    # Captured here, in async context: the worker thread has no loop.
+    _encode_loop = asyncio.get_running_loop()
+    for _path, _ctx in targets.items():
+        try:
+            await asyncio.to_thread(
+                encode_hook.after_organize,
+                _path,
+                context=_ctx,
+                loop=_encode_loop,
+            )
+        except Exception:  # noqa: BLE001 - the hook is fail-open
+            logger.error(
+                f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
+                exc_info=True,
+            )
+    await session.refresh(job)
+    if job.state != JobState.ORGANIZING:
+        logger.info(
+            f"Job {sanitize_log_value(job.id)}: movie organize finished after job "
+            f"reached {job.state.value} (concurrent save during encode await) — "
+            f"skipping completion"
+        )
+        return False
+    return True
 
 
 _MATCHER_REFUSAL_CODES = {REFERENCES_UNREADABLE_ERROR_CODE, AUDIO_LANGUAGE_ERROR_CODE}
@@ -1560,7 +1624,7 @@ class FinalizationCoordinator:
                 if p.exists():
                     return p
             glob_index = output_index if output_index is not None else title_index
-            matches = list(Path(_staging_path).glob(f"*_t{glob_index:02d}.mkv"))
+            matches = list(glob_media(Path(_staging_path), f"*_t{glob_index:02d}.mkv"))
             return matches[0] if matches else None
 
         results: dict[int, dict] = {}
@@ -1803,44 +1867,6 @@ class FinalizationCoordinator:
             else:
                 job.progress_percent = 100.0
                 await self._state_machine.transition_to_completed(job, session)
-
-    async def _encode_and_still_organizing(
-        self, session, job, pending: list[tuple[str, DiscTitle | None]]
-    ) -> bool:
-        """Run the post-organize encode for each filed path, then re-check the job.
-
-        The caller must already have committed the title states: a Blu-ray encode
-        runs for hours and must not gate that commit (SPEC-047). Fail-open per
-        file. Returns False when a concurrent save moved the job off ORGANIZING
-        during the await; that save owns the state, so the caller must not
-        complete the job over a stale snapshot (SPEC-047 guard).
-        """
-        if not pending:
-            return True
-        # Captured here, in async context: the worker thread has no loop.
-        _encode_loop = asyncio.get_running_loop()
-        for _path, _title in pending:
-            try:
-                await asyncio.to_thread(
-                    encode_hook.after_organize,
-                    _path,
-                    context=_encode_context(job, _title),
-                    loop=_encode_loop,
-                )
-            except Exception:  # noqa: BLE001 - the hook is fail-open
-                logger.error(
-                    f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
-                    exc_info=True,
-                )
-        await session.refresh(job)
-        if job.state != JobState.ORGANIZING:
-            logger.info(
-                f"Job {sanitize_log_value(job.id)}: movie organize finished after job "
-                f"reached {job.state.value} (concurrent save during encode await) — "
-                f"skipping completion"
-            )
-            return False
-        return True
 
     async def apply_review(
         self,
@@ -2101,36 +2127,22 @@ class FinalizationCoordinator:
                             job.progress_percent = 100.0
                             job.error_message = None
                             job.final_path = str(org_result["main_file"])
-
-                            # Every file this organize wrote, feature first, then
-                            # extras, as in _finalize_ripped_movie (SPEC-049/050).
-                            _all_titles = (
-                                (
-                                    await session.execute(
-                                        select(DiscTitle).where(DiscTitle.job_id == job_id)
-                                    )
-                                )
-                                .scalars()
-                                .all()
+                            _encode_targets = _movie_encode_targets(
+                                job,
+                                title,
+                                org_result.get("main_file"),
+                                extras_mapping,
+                                [title, *kept_extras],
                             )
-                            _by_basename = {
-                                Path(t.output_filename).name: t
-                                for t in _all_titles
-                                if t.output_filename
-                            }
-                            _encode_pending: list[tuple[str, DiscTitle | None]] = [
-                                (str(org_result["main_file"]), title)
-                            ]
-                            for _src_name, _dest in extras_mapping.items():
-                                _encode_pending.append((str(_dest), _by_basename.get(_src_name)))
-                            # Title state durable before the hours-long encode.
+                            # Title states durable before the hours-long encode; the
+                            # job completes only after it, unless a concurrent save
+                            # moved it on meanwhile (SPEC-047/049/050).
                             session.add(job)
                             await session.commit()
-                            if not await self._encode_and_still_organizing(
-                                session, job, _encode_pending
+                            if not await _encode_and_still_organizing(
+                                session, job, _encode_targets
                             ):
                                 return
-
                             await self._state_machine.transition_to_completed(job, session)
                             logger.info(f"Organized movie: {org_result['main_file']}")
                         elif org_result.get("error_code") == "FILE_EXISTS":
@@ -2245,13 +2257,10 @@ class FinalizationCoordinator:
                 result = {"success": False, "extras_dir": None, "moved": {}, "error": str(e)}
 
             moved = result.get("moved") or {}
-            # Only destinations whose move landed: a failed move is never encoded.
-            _encode_pending: list[tuple[str, DiscTitle | None]] = []
             for t in titles:
                 dest = moved.get(str(Path(t.output_filename)))
                 if dest is None:
                     continue
-                _encode_pending.append((str(dest), t))
                 t.state = TitleState.COMPLETED
                 t.is_extra = True
                 t.is_selected = False
@@ -2268,7 +2277,22 @@ class FinalizationCoordinator:
                     is_extra=True,
                 )
 
+            # Every file the organizer reports in `moved` was filed, even inside a failed
+            # result (a later extra's move failed after earlier ones landed).
+            _encode_targets: dict[str, dict | None] = {}
+            for t in titles:
+                dest = moved.get(str(Path(t.output_filename)))
+                if dest:
+                    _encode_targets.setdefault(str(dest), _encode_context(job, t))
+            for dest in moved.values():
+                if dest:
+                    _encode_targets.setdefault(str(dest), {"is_extra": True})
+
             if not result["success"]:
+                await session.commit()
+                # The moved titles are durable before their encode is queued.
+                if not await _encode_and_still_organizing(session, job, _encode_targets):
+                    return len(moved)
                 await self._state_machine.transition_to_failed(
                     job, session, error_message=result["error"]
                 )
@@ -2282,7 +2306,7 @@ class FinalizationCoordinator:
             # so the curator never sees a COMPLETED job over an un-encoded file.
             session.add(job)
             await session.commit()
-            if not await self._encode_and_still_organizing(session, job, _encode_pending):
+            if not await _encode_and_still_organizing(session, job, _encode_targets):
                 return len(moved)
             await self._state_machine.transition_to_completed(job, session)
             logger.info(f"Filed {len(moved)} title(s) as extras in {result['extras_dir']}")

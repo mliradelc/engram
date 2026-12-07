@@ -351,7 +351,7 @@ def test_unknown_class_name_yields_the_default_plan():
 def test_class_table_matches_documented_settings():
     clean = cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="hd")
     assert (clean.codec, clean.crf, clean.preset) == ("av1", 24, "6")
-    assert dict(clean.svt_required)["film-grain"] == "4"
+    assert dict(clean.svt_required)["film-grain"] == "0"  # SPEC-048: no synthesis
     anim = cc.plan_for_class(cc.ANIMATION, res="hd")
     assert (anim.codec, anim.crf, anim.preset) == ("av1", 27, "6")
     assert dict(anim.svt_required)["film-grain"] == "0"
@@ -388,11 +388,13 @@ def test_x265_grainy_preset_by_resolution():
     assert got == {"sd": "medium", "hd": "slow", "uhd": "fast"}
 
 
-def test_uhd_av1_has_no_grain_synthesis_but_hd_does():
-    assert (
-        dict(cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="uhd").svt_required)["film-grain"] == "0"
-    )
-    assert dict(cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res="hd").svt_required)["film-grain"] == "4"
+@pytest.mark.parametrize("res", ["sd", "hd", "uhd"])
+def test_live_action_clean_has_no_grain_synthesis_at_any_resolution(res):
+    # SPEC-048 replaced "UHD has none but HD does": clean live action now carries
+    # film-grain=0 everywhere (hardware-eligible), with denoise still pinned off.
+    req = dict(cc.plan_for_class(cc.LIVE_ACTION_CLEAN, res=res).svt_required)
+    assert req["film-grain"] == "0"
+    assert req["film-grain-denoise"] == "0"
 
 
 def test_clean_crf_is_24_hd_and_23_sd():
@@ -578,6 +580,8 @@ def hook(monkeypatch, tmp_path):
     monkeypatch.setenv("ENGRAM_ENCODE_HOOK", "1")
     monkeypatch.setenv("ENGRAM_ENCODE_STAGING", str(tmp_path / "stage"))
     monkeypatch.delenv("ENGRAM_CODEC_CLASSIFIER", raising=False)
+    # These tests pin libsvtav1/libx265 commands; the GPU path has its own file.
+    monkeypatch.delenv("ENGRAM_ENCODE_HWACCEL", raising=False)
     # The fixture source stands in for a rip in Engram's staging root; the hook
     # refuses anything outside ``_DOMAIN_ROOTS``.
     monkeypatch.setattr(encode_hook, "_DOMAIN_ROOTS", (str(tmp_path),))

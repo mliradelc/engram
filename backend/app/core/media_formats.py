@@ -39,9 +39,48 @@ _MEDIA_TYPES: dict[str, str] = {
 }
 
 
+def is_hidden_file(name: str | Path) -> bool:
+    """Whether *name* is a hidden dot-file rather than real media.
+
+    macOS writes an AppleDouble sidecar ``._<name>`` (4 KB of Finder metadata)
+    next to every file it creates on a volume without native extended
+    attributes (exFAT, FAT32, SMB shares). ``._Show_t00.mkv`` matches every
+    ``*.mkv`` glob and carries a title-index suffix, so without this check the
+    rip's completion detector reports it as a finished title (its size never
+    changes while the real file grows) and the 4 KB stub is handed to the
+    matcher as that title's output. MakeMKV never writes a dot-file, so every
+    one is skipped.
+    """
+    return Path(name).name.startswith(".")
+
+
+def is_macos_metadata_file(name: str | Path) -> bool:
+    """Whether *name* is a file macOS itself litters: ``._<name>`` or ``.DS_Store``.
+
+    Narrower than ``is_hidden_file`` on purpose. That one decides what to
+    *ignore*; this one decides what may be *deleted*, and a user's own dot-file
+    (``.plexmatch``, ``.stignore``) in an imported folder is not ours to remove.
+    """
+    base = Path(name).name
+    return base.startswith("._") or base == ".DS_Store"
+
+
+def glob_media(directory: Path, pattern: str) -> list[Path]:
+    """``directory.glob(pattern)`` without hidden dot-files (see above)."""
+    return [p for p in directory.glob(pattern) if not is_hidden_file(p.name)]
+
+
+def rglob_media(directory: Path, pattern: str) -> list[Path]:
+    """``directory.rglob(pattern)`` without hidden dot-files (see above)."""
+    return [p for p in directory.rglob(pattern) if not is_hidden_file(p.name)]
+
+
 def is_importable_video(name: str | Path) -> bool:
-    """Whether a file name has an extension a manual import accepts (any case)."""
-    return Path(name).suffix.lower() in IMPORTABLE_VIDEO_EXTENSIONS
+    """Whether a file name has an extension a manual import accepts (any case).
+
+    Hidden dot-files (macOS ``._`` sidecars) are never importable.
+    """
+    return not is_hidden_file(name) and Path(name).suffix.lower() in IMPORTABLE_VIDEO_EXTENSIONS
 
 
 def library_suffix(source: str | Path) -> str:
@@ -66,3 +105,25 @@ def list_video_files(directory: Path) -> list[Path]:
         return sorted(p for p in directory.iterdir() if p.is_file() and is_importable_video(p))
     except OSError:
         return []
+
+
+def describe_staging_contents(output_dir: Path, limit: int = 5) -> str:
+    """What sits in a folder that holds no video, for an error message (#932).
+
+    Names the folder by its last component only: the message reaches the
+    dashboard, History and Discord notifications, and the full path would
+    carry the user's home directory into a chat channel. The job's log has
+    the full path.
+    """
+    folder = output_dir.name or str(output_dir)
+    if not output_dir.exists():
+        return f"the staging folder {folder} does not exist"
+    try:
+        names = sorted(p.name for p in output_dir.iterdir())
+    except OSError as e:
+        return f"the staging folder {folder} could not be read ({e.strerror or type(e).__name__})"
+    if not names:
+        return f"the staging folder {folder} is empty"
+    shown = ", ".join(names[:limit])
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return f"the staging folder {folder} holds {len(names)} other entries: {shown}{more}"

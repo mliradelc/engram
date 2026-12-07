@@ -377,9 +377,7 @@ def build_library(
             groups[(kind, title)] = group
         group["entries"].append(entry)
 
-    ordered = sorted(
-        groups.values(), key=lambda g: (_KIND_ORDER[g["kind"]], g["title"].casefold())
-    )
+    ordered = sorted(groups.values(), key=lambda g: (_KIND_ORDER[g["kind"]], g["title"].casefold()))
     for group in ordered:
         group["entries"].sort(
             key=lambda e: (

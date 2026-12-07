@@ -27,28 +27,31 @@ from app.core.analyst import DiscAnalyst
 from app.core.backup_paths import backup_destination, has_room_for_backup
 from app.core.disc_source import DiscSource, resolve_disc_index
 from app.core.extractor import (
+    RIP_LOG_HINT,
     STALL_FAILURE_REASON,
     MakeMKVExtractor,
     compute_content_hash,
+    describe_staging_contents,
     title_index_from_filename,
 )
 from app.core.log_context import job_log_context, with_job_log_context
+from app.core.media_formats import glob_media, list_video_files
 from app.core.organizer import movie_organizer, organize_movie
 from app.core.security import sanitize_log_value
 from app.core.sentinel import DriveMonitor
 from app.database import async_session
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
 from app.models.disc_job import ContentType, DiscTitle, TitleState, start_rip_refusal
-from app.services import encode_hook
 from app.services.backup_reconcile import ReconcileOutcome, reconcile_titles
 from app.services.cleanup_service import CleanupService
 from app.services.event_broadcaster import EventBroadcaster
 from app.services.finalization_coordinator import (
     FinalizationCoordinator,
-    _encode_context,
+    _encode_and_still_organizing,
     _library_path_for_job,
     _merge_match_details,
     _movie_conflict_strategy,
+    _movie_encode_targets,
 )
 from app.services.identification_coordinator import (
     NO_TITLE_REVIEW_REASON,
@@ -126,6 +129,12 @@ def _is_policy_skipped_extra(title: DiscTitle) -> bool:
 # its notice on the extras in REVIEW, not on this wording.
 MOVIE_EXTRAS_REVIEW_REASON = (
     "Bonus tracks found. Keep or discard each extra, then select the feature."
+)
+
+# Review reason for a movie held only because "Review every disc before
+# organizing" is on (#937); the TV wording lives in check_job_completion.
+MOVIE_ALWAYS_REVIEW_REASON = (
+    "Manual review is on for every disc. Confirm the feature below, then select it to organize."
 )
 
 # Job-level failure wording that carries no diagnostic value on its own. A
@@ -2026,7 +2035,7 @@ class JobManager:
         'all' invocation actually produced (vs. ones it never reached after a
         stall), so only the truly-missing titles are re-ripped individually.
         """
-        for mkv in output_dir.glob(f"*_t{expected_native_index(title):02d}.mkv"):
+        for mkv in glob_media(output_dir, f"*_t{expected_native_index(title):02d}.mkv"):
             try:
                 if mkv.stat().st_size > 0:
                     return True
@@ -2045,7 +2054,7 @@ class JobManager:
             if p.exists():
                 return p
         if staging:
-            matches = list(staging.glob(f"*_t{expected_native_index(title):02d}.mkv"))
+            matches = list(glob_media(staging, f"*_t{expected_native_index(title):02d}.mkv"))
             if matches:
                 return matches[0]
         return None
@@ -3201,6 +3210,9 @@ class JobManager:
             title_error_callback=on_title_error,
             log_dir=get_makemkv_log_dir(job_id),
             job_id=job_id,
+            # Keep the original rip's output: it is usually what explains why
+            # this title needed a re-rip.
+            log_append=True,
         )
 
         # A clean MakeMKV failure (disc unreadable) returns success=False without
@@ -3830,7 +3842,7 @@ class JobManager:
                             file_sizes: dict[int, int] = {}
                             for t in sorted_titles:
                                 pattern = f"*_t{expected_native_index(t):02d}.mkv"
-                                matches = list(output_dir.glob(pattern))
+                                matches = list(glob_media(output_dir, pattern))
                                 if matches:
                                     file_sizes[t.id] = matches[0].stat().st_size
 
@@ -4128,7 +4140,10 @@ class JobManager:
                             title_complete_callback=on_title_complete,
                             stall_timeout=stall_timeout,
                             title_error_callback=on_title_error,
-                            log_dir=None,  # keep the informative all-pass rip.log
+                            # Appended after the all-pass output, so rip.log shows
+                            # both passes (and why the first left titles behind).
+                            log_dir=get_makemkv_log_dir(job_id),
+                            log_append=True,
                             job_id=job_id,
                         )
                     finally:
@@ -4271,6 +4286,17 @@ class JobManager:
                 # MATCHED) so the main-feature selection below sees every ripped file.
                 await self.reconcile_stuck_titles(job_id)
 
+                # Nothing to organize and nothing held for review: the rip left
+                # no file at all. Say so here, with what the staging folder
+                # holds, rather than letting the organizer fail with a bare
+                # "No video files found in staging directory" (#932).
+                empty_rip = await self._movie_rip_left_nothing(
+                    job_id, output_dir, result.output_files
+                )
+                if empty_rip is not None:
+                    await self._fail_job(job_id, empty_rip)
+                    return
+
                 await self._finalize_ripped_movie(job_id, output_dir, volume_label, detected_title)
 
         except asyncio.CancelledError:
@@ -4322,6 +4348,31 @@ class JobManager:
                     f"Job {safe_job}: _fail_job raised during error recovery",
                     exc_info=True,
                 )
+
+    async def _movie_rip_left_nothing(
+        self, job_id: int, output_dir: Path, reported_files: list[Path]
+    ) -> str | None:
+        """The failure message when a finished movie rip left nothing to organize.
+
+        None when the rip reported a file or staging holds a video file (the
+        organizer has something to work with), or when any title is in REVIEW
+        (a stalled or region-locked title the user can re-rip from there).
+        """
+        if reported_files or list_video_files(output_dir):
+            return None
+        async with async_session() as session:
+            result = await session.execute(
+                select(DiscTitle).where(DiscTitle.job_id == job_id, DiscTitle.is_selected)
+            )
+            selected = list(result.scalars().all())
+        if any(t.state == TitleState.REVIEW for t in selected):
+            return None
+        indices = ", ".join(str(t.title_index) for t in selected) or "none"
+        return (
+            f"The rip finished without leaving a video file to organize "
+            f"(selected title(s): {indices}): {describe_staging_contents(output_dir)}. "
+            f"{RIP_LOG_HINT}"
+        )
 
     async def _fail_job(self, job_id: int, error_message: str | None) -> None:
         """Fail a job on its own short-lived session.
@@ -4379,28 +4430,7 @@ class JobManager:
                 if sent_to_review:
                     return
 
-            # always_review gate for movies: mirror the TV gate in
-            # finalize_after_matching (finalization_coordinator.py ~line 1240).
-            # Hold every disc for confirmation before anything moves. The
-            # resolution above has already pre-filled is_selected / is_extra
-            # on every title, so the review UI opens with the machine's best
-            # guess and the user confirms or corrects.
-            # getattr: some callers' tests stub get_config with a partial
-            # namespace; a missing field means the default (off).
-            from app.services.config_service import get_config
-
-            if getattr(await get_config(), "always_review", False):
-                logger.info(
-                    f"Job {safe_job}: always_review enabled — holding movie for confirmation"
-                )
-                job.state = JobState.REVIEW_NEEDED
-                job.review_reason = (
-                    "Manual review is on for every disc — confirm the assignments "
-                    "below, then organize."
-                )
-                job.updated_at = datetime.now(UTC)
-                await session.commit()
-                await ws_manager.broadcast_job_update(job_id, JobState.REVIEW_NEEDED.value)
+            if await self._hold_movie_for_always_review(job, job_id, ripped_titles, session):
                 return
 
             # Single title flow (Standard Movie). Commit ORGANIZING and
@@ -4558,22 +4588,8 @@ class JobManager:
                 titles_result = await session.execute(
                     select(DiscTitle).where(DiscTitle.job_id == job_id)
                 )
-                _all_titles = titles_result.scalars().all()
-                # Every file this organize wrote, feature first, then extras: the TV
-                # paths run the hook for each title they file, extras included.
-                _by_basename = {
-                    Path(t.output_filename).name: t for t in _all_titles if t.output_filename
-                }
-                _encode_pending: list[tuple[str, DiscTitle | None]] = []
-                if organize_result.get("main_file"):
-                    _encode_pending.append(
-                        (
-                            str(organize_result["main_file"]),
-                            next((t for t in _all_titles if t.id == _selected_id), None),
-                        )
-                    )
-                for _src_name, _dest in extras_mapping.items():
-                    _encode_pending.append((str(_dest), _by_basename.get(_src_name)))
+                _all_titles = list(titles_result.scalars().all())
+                _feature = None
                 for t in _all_titles:
                     if t.state not in (
                         TitleState.COMPLETED,
@@ -4589,6 +4605,8 @@ class JobManager:
                             t.is_extra = True
                         elif _selected_id is None or t.id == _selected_id:
                             t.organized_to = str(organize_result.get("main_file") or "")
+                            if _feature is None:
+                                _feature = t
                         # Anything else was not moved: it must not be recorded as
                         # having been filed at the feature's path (#814).
                         session.add(t)
@@ -4599,39 +4617,23 @@ class JobManager:
                             organized_from=t.organized_from,
                             organized_to=t.organized_to,
                         )
-                await session.commit()
-
+                if _feature is None and _selected_id is not None:
+                    _feature = next((t for t in _all_titles if t.id == _selected_id), None)
+                _encode_targets = _movie_encode_targets(
+                    job,
+                    _feature,
+                    organize_result.get("main_file"),
+                    extras_mapping,
+                    _all_titles,
+                )
                 # Encode after the title state is durable: a Blu-ray encode runs for
                 # hours and must not gate the commit (SPEC-047, mirrored from the TV
-                # paths in finalization_coordinator).
-                if _encode_pending:
-                    # Captured here, in async context: the worker thread has no loop.
-                    _encode_loop = asyncio.get_running_loop()
-                    for _path, _title in _encode_pending:
-                        try:
-                            await asyncio.to_thread(
-                                encode_hook.after_organize,
-                                _path,
-                                context=_encode_context(job, _title),
-                                loop=_encode_loop,
-                            )
-                        except Exception:  # noqa: BLE001 - the hook is fail-open
-                            logger.error(
-                                f"Job {safe_job}: encoding hook raised for {_path}",
-                                exc_info=True,
-                            )
-                    _encode_pending = []
-                    # The await above can suspend this tail for hours. If a concurrent
-                    # save already moved the job on, it owns the state now: do not
-                    # re-complete it over a stale ORGANIZING snapshot (SPEC-047).
-                    await session.refresh(job)
-                    if job.state != JobState.ORGANIZING:
-                        logger.info(
-                            f"Job {safe_job}: movie organize finished after job reached "
-                            f"{job.state.value} (concurrent save during encode await) — "
-                            f"skipping completion"
-                        )
-                        return
+                # paths in finalization_coordinator). Fail-open per file; if a
+                # concurrent save moved the job on during the await, it owns the
+                # state now: do not re-complete it over a stale ORGANIZING snapshot.
+                await session.commit()
+                if not await _encode_and_still_organizing(session, job, _encode_targets):
+                    return
 
                 await state_machine.transition_to_completed(job, session)
                 logger.info(f"Job {safe_job} completed: {organize_result['main_file']}")
@@ -4843,6 +4845,100 @@ class JobManager:
         reason = MOVIE_EXTRAS_REVIEW_REASON
         await state_machine.transition_to_review(job, session, reason=reason, broadcast=False)
         await ws_manager.broadcast_job_update(job_id, JobState.REVIEW_NEEDED.value, error=reason)
+        return True
+
+    async def _hold_movie_for_always_review(
+        self,
+        job: DiscJob,
+        job_id: int,
+        ripped_titles: list[DiscTitle],
+        session,
+    ) -> bool:
+        """Park a settled movie disc in review when ``always_review`` is on (#937).
+
+        The TV twin of this gate lives in ``check_job_completion``, which a movie
+        never reaches: disc rips, post-rip identity answers and imports all end in
+        ``_finalize_ripped_movie``. Runs after feature resolution, so the review
+        opens with the machine's pick already selected.
+
+        Extras the "keep" policy left MATCHED are moved to the held state (is_extra
+        + REVIEW) that "ask" uses. The review's Select deletes every other rip that
+        is not held, so without this, confirming the feature would delete the
+        extras "keep" promised to file; held, they are kept unless discarded.
+
+        Returns True when the job was parked (caller stops).
+        """
+        from app.services.config_service import get_config
+
+        # getattr: some callers' tests stub get_config with a partial namespace;
+        # a missing field means the default (off).
+        if not getattr(await get_config(), "always_review", False):
+            return False
+        feature = next((t for t in ripped_titles if t.is_selected), None)
+        if feature is None and ripped_titles:
+            # Same fallback _finalize_ripped_movie organizes with. Used only for the
+            # guard below and the log line; the reviewer's Select picks the feature.
+            feature = ripped_titles[0]
+        # Same idea as the TV gate's has_matched: only hold a disc that still has
+        # a file waiting to be organized, or the review page could not finish it.
+        if (
+            feature is None
+            or not feature.output_filename
+            or feature.state in (TitleState.COMPLETED, TitleState.FAILED)
+        ):
+            return False
+
+        held = [
+            t
+            for t in ripped_titles
+            if t is not feature
+            and t.is_extra
+            and t.output_filename
+            and t.state not in (TitleState.COMPLETED, TitleState.FAILED, TitleState.REVIEW)
+        ]
+        # The extras' hold and the job's REVIEW_NEEDED land in ONE commit (the
+        # transition commits the session). Holding first and committing apart
+        # would leave held extras on a job that never parked if the transition
+        # were refused; transitioning first would, after a crash in between,
+        # leave a parked job whose unheld extras the review's Select deletes.
+        prior = [(dt, dt.state, dt.match_details) for dt in held]
+        prior_reason = job.review_reason
+        marker = {"auto_sorted": "extras", "action": "review", "reason": "Not the main feature"}
+        for dt in held:
+            dt.state = TitleState.REVIEW
+            dt.match_details = _merge_match_details(dt.match_details, marker)
+            session.add(dt)
+
+        reason = MOVIE_ALWAYS_REVIEW_REASON
+        succeeded = await state_machine.transition_to_review(
+            job, session, reason=reason, broadcast=False
+        )
+        if not succeeded:
+            # Refused before any commit: undo the in-memory hold (and the reason
+            # transition_to_review set) so the organize that follows sees the
+            # titles exactly as they were.
+            for dt, state, details in prior:
+                dt.state = state
+                dt.match_details = details
+                session.add(dt)
+            job.review_reason = prior_reason
+            logger.warning(
+                f"Job {sanitize_log_value(job_id)}: always_review hold refused from "
+                f"{job.state.value}; organizing without review"
+            )
+            return False
+
+        for dt in held:
+            await ws_manager.broadcast_title_update(
+                job_id, dt.id, dt.state.value, is_extra=True, match_details=dt.match_details
+            )
+        await ws_manager.broadcast_job_update(
+            job_id, JobState.REVIEW_NEEDED.value, review_reason=reason
+        )
+        logger.info(
+            f"Job {sanitize_log_value(job_id)}: always_review enabled, holding movie "
+            f"(feature title {feature.title_index}, {len(held)} extra(s) held)"
+        )
         return True
 
     async def _resolve_movie_feature(self, job: DiscJob, ripped_titles: list[DiscTitle]):
@@ -5303,7 +5399,7 @@ class JobManager:
                 expected_native_index(t) for t in titles if t.output_filename is not None
             }
 
-            mkv_files = list(staging_dir.glob("*.mkv")) if staging_dir.exists() else []
+            mkv_files = list(glob_media(staging_dir, "*.mkv")) if staging_dir.exists() else []
 
             for mkv in mkv_files:
                 native_index = title_index_from_filename(mkv.name)
