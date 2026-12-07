@@ -319,7 +319,28 @@ def _strip_empty_name_groups(name: str) -> str:
     name = re.sub(r"\s*\(\s*\)", "", name)  # empty parens (+ leading ws)
     name = re.sub(r"\s*\{[^{}]*-\s*\}", "", name)  # empty Plex tag, e.g. {tmdb-}
     name = re.sub(r"\s*\[[^\[\]]*-\s*\]", "", name)  # empty Jellyfin tag, e.g. [tmdbid-]
-    return name.strip()
+    return _strip_dangling_separators(name.strip())
+
+
+def _strip_dangling_separators(name: str) -> str:
+    """Drop a " - " separator an empty placeholder left dangling.
+
+    "{title} ({year}) - {edition}" is the form Jellyfin needs to group movie
+    versions, and with no edition it rendered "Movie (2001) -". Only a separator
+    with whitespace on its open side is touched: at the end (" -"), at the start
+    ("- "), doubled (" -  - ") where an empty middle placeholder sat, or before
+    another part ("{title} - {edition} ({year})" -> "Movie -  (2001)", spotted by
+    the two spaces the empty placeholder leaves after the hyphen). A hyphen inside
+    a word ("Spider-Man") or a single spaced separator mid-name
+    ("X-Men - Days of Future Past") never matches, so a name without an empty
+    placeholder is returned unchanged. Known limit: a title that itself ends in
+    " -" or starts with "- " loses it. Only the ASCII hyphen is handled.
+    """
+    name = re.sub(r"\s+-(?:\s+-)+(?=\s)", " -", name)  # doubled " -  - " -> " -"
+    name = re.sub(r"\s+-\s{2,}(?=\S)", " ", name)  # " -  (2001)" -> " (2001)"
+    name = re.sub(r"(?:\s+-)+$", "", name)  # trailing " -"
+    name = re.sub(r"^(?:-\s+)+", "", name)  # leading "- "
+    return name
 
 
 def format_tv_show_folder(fmt: str, show: str, year: int | None, tmdb_id: str | int | None) -> str:
@@ -585,8 +606,8 @@ def _sync_to_storage(fdst) -> None:
 def _copy_verified(src: Path, dest: Path, progress_callback: MoveProgressCallback | None) -> None:
     """Copy ``src`` to ``dest`` in 8 MiB chunks, then prove ``dest`` is whole.
 
-    Equivalent to ``shutil.copy2`` (data via ``copyfileobj``, then ``copystat``)
-    plus progress samples and a byte-length check. Raises ``OSError`` naming both
+    Equivalent to ``shutil.copy2`` (data via ``copyfileobj``, then a best-effort
+    ``copystat``) plus progress samples and a byte-length check. Raises ``OSError`` naming both
     sizes when ``dest`` does not hold exactly as many bytes as ``src``; the caller
     removes the partial destination.
     """
@@ -596,7 +617,9 @@ def _copy_verified(src: Path, dest: Path, progress_callback: MoveProgressCallbac
     with open(src, "rb") as fsrc, open(dest, "wb") as fdst:
         shutil.copyfileobj(fsrc, _CountingWriter(fdst, throttle.update), COPY_CHUNK_BYTES)
         _sync_to_storage(fdst)
-    shutil.copystat(src, dest)
+    # Only the data is required; a refused chmod/utime on a NAS mount must not
+    # fail an otherwise whole copy (#957).
+    _copy_metadata_best_effort(src, dest)
 
     written = os.stat(dest).st_size
     if written != total:
@@ -606,6 +629,22 @@ def _copy_verified(src: Path, dest: Path, progress_callback: MoveProgressCallbac
             f"{written} bytes but the source holds {total} bytes",
         )
     throttle.finish()
+
+
+def _copy_metadata_best_effort(src: Path, dest: Path) -> None:
+    """Carry mode bits and timestamps over to ``dest``, if the filesystem allows it.
+
+    Network and ACL-managed mounts refuse ``chmod``/``utime`` from a user that may
+    still write the file (EPERM, EACCES, ENOTSUP). The file is complete either way,
+    so a refusal is logged and ignored rather than failing the organize (#957).
+    """
+    try:
+        shutil.copystat(str(src), str(dest))
+    except OSError as e:
+        logger.warning(
+            f"Copied {src.name} to {dest}, but the library filesystem would not take "
+            f"its permissions/timestamps ({e}); keeping the file with the defaults."
+        )
 
 
 def move_media_file(
