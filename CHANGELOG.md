@@ -12,6 +12,67 @@ All notable changes to Engram will be documented in this file.
 ### Changed
 
 - **The encode timeout is now 24 hours, not 6.** A grainy 1080i Blu-ray source classified `live_action_grainy` encodes with `x265 -crf 21 -preset slow` at roughly 0.09x, so a 48-minute episode needs about 9 hours and a full-length title up to 14. The old 6-hour ceiling killed those runs after all of the work had been spent, leaving nothing to keep. The timeout is a backstop for a wedged ffmpeg rather than a schedule: the encode slot is still held for the whole run, so a genuinely hung encode ties up the encoder until the ceiling fires.
+## [0.46.2] - 2026-12-05
+
+_Highlights: the MakeMKV Flatpak works on Linux, TheDiscDB episode names stay right when ripping from a backup, an audio match that contradicts TheDiscDB goes to review instead of being filed, the dashboard fits phones held upright, and naming formats no longer leave a stray hyphen._
+
+### Fixed
+
+- A naming format with a ` - ` before an optional placeholder no longer leaves a dangling
+  hyphen when that placeholder is empty. `{title} ({year}) - {edition}`, the form Jellyfin
+  needs to group movie versions, named a movie with no edition `Movie (2001) -`; it is now
+  `Movie (2001)`, and `{title} - {edition} ({year})` no longer gives `Movie -  (2001)`.
+  The same applies to episode, show folder and movie folder formats.
+  Hyphens that are part of a title (`Spider-Man`, `X-Men - Days of Future Past`) are
+  unchanged, as are the default formats (#972, #974).
+- A track whose audio match contradicts TheDiscDB's listing for the disc is now held for
+  review instead of being filed under the audio match. When a disc is identified by its
+  content hash, TheDiscDB says which episode each track holds, but that listing was used only
+  when the audio match scored below 50%. A confident audio match for a different episode, or
+  for a track TheDiscDB lists as an extra or leaves untyped, was filed without a warning,
+  under the wrong episode. The review page now names both answers, and the match-source
+  toggle there applies TheDiscDB's episode. When they agree, nothing changes (#953, #954, thanks @stuckj!).
+- The MakeMKV Flatpak now works as Engram's MakeMKV. Engram found its launcher
+  (`com.makemkv.MakeMKV`) but ran it directly, which opens the MakeMKV window instead of
+  running `makemkvcon`. Engram now runs the Flatpak's `makemkvcon` through `flatpak run`, gives
+  it access to the staging and backup folders it reads and writes for that run (no
+  `flatpak override` needed), and stopping a rip stops it too (#955, #956, thanks @stuckj!).
+- The dashboard is usable on phones held upright. The navigation and the Manual and Import
+  buttons fold into a menu, the filter bar and footer fit the screen, the poster shrinks beside
+  the title so rip progress and stats get the full card width, and track cards stack in one
+  column so titles and rip sizes stay readable. Landscape and desktop look as before (#967, #969).
+- With **Back up the disc before ripping** on, TheDiscDB's episode names now stay on the right
+  titles when the backup lists its titles in a different order from the disc. On Linux this is
+  the usual case (ext4 lists a backup's playlists unsorted), and episodes were named after the
+  title at the same position instead, at full confidence (#950, #952, thanks @stuckj!).
+
+## [0.46.1] - 2026-12-04
+
+_Highlights: movies organize onto NAS library folders again, rips show live progress whatever MakeMKV names the files, matching finds `ffprobe` when FFmpeg is off PATH, a saved TheTVDB key can be removed, and the favicon loads._
+
+### Fixed
+
+- The browser tab now shows Engram's icon in the downloaded builds. The icon files were answered
+  with the dashboard page instead, so no favicon ever loaded (#947, #948, thanks @mattdcamp!).
+- Rips whose files MakeMKV names without a `_t00`-style number (for example `B1.mkv`, which
+  happens when MakeMKV's output file name template has been changed) now show live progress,
+  speed and time remaining instead of sitting at 0% for the whole rip. Engram now records the
+  exact file name MakeMKV announces for each track when it scans the disc, so re-rips, recovery
+  after a restart and organizing also find these files (#958).
+- Organizing no longer fails on NAS library folders (NFS, SMB, ZFS ACLs) that accept the file but refuse to change its permissions. The copy completes and Engram logs a warning, and the ripped file in staging is deleted only after the library copy is confirmed complete. Retrying a failed job now keeps the movie's year, so the retry files `The Transporter (2002)` instead of `The Transporter` (#957, #962).
+- A TheTVDB key saved in Settings can now be removed with **Remove saved key**, which goes back to the built-in key. Before, clearing the field kept the saved key, so a key TheTVDB rejects (for example a user-supported key, which also needs a subscriber PIN) made TheTVDB ordering fail with HTTP 401 even after you meant to switch back (#959).
+- When TheTVDB refuses a request, the log now says whether it rejected the key at login or the data request, gives TheTVDB's own reason (for example `InvalidAPIKey: apikey invalid`), and says whether the built-in key or a key from Settings was used. Before, every refusal was logged as a bare `HTTP 401`, so a bad key could not be told apart from a client bug (#959).
+- Episode matching no longer fails on every track with "The system cannot find the file
+  specified" when FFmpeg was found in Settings or a common install folder (such as
+  `C:\ffmpeg\bin`) that is not on the system PATH. Engram now adds that folder to its own PATH
+  at startup and whenever the FFmpeg path changes, so `ffprobe` is found too. If `ffprobe` is
+  still missing, the error now says so instead of reading as a missing video file (#946).
+- Correcting a disc from TV to movie before it is ripped now rips the movie's feature. When the
+  feature ran about as long as the disc's other titles together, the TV pass had set it aside
+  as a "Play All" title, and the correction kept that: the feature showed as a skipped extra,
+  was missing from the review page, and the job offered only "file all as extras" with the
+  longest title reported as the first bonus feature (#949).
+
 ## [0.46.0] - 2026-11-28
 
 _Highlights: speech recognition works again in the Linux downloads, "Review every disc" now holds movies too, the review page can always reach AI matching and retry a failed match, and failed rips say why._
