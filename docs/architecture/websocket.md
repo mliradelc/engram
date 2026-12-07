@@ -138,6 +138,26 @@ comes less often.
 A failed move sends no `done`: the job's next `job_update` ends it. Progress is in memory only
 and is lost on restart, which is correct because a move is not resumable.
 
+### `operation_progress`
+
+Sent on every stage transition of a non-blocking review Process started by
+`POST /api/jobs/{job_id}/process` (which answers `202` before any decision is applied).
+Flat (no `data` envelope), and every key is always present. The bytes of the move itself
+still arrive as `move_progress`. `GET /api/jobs/{job_id}/operation` returns the same record
+(plus `decision_count`, timestamps, `job_state`, `result`) as a polling backstop; the
+registry is in memory, so after a backend restart it answers `status: "unknown"` and the
+client falls back to the job's state.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | `string` | `"operation_progress"` |
+| `job_id` | `int` | Job identifier |
+| `operation_id` | `string` | Operation identifier from the `202` (one running per job; a duplicate POST gets `409` with this id) |
+| `status` | `string` | `"running"`, `"succeeded"`, or `"failed"` |
+| `stage` | `string` | `"queued"`, `"submitting"`, `"processing"`, `"organizing"`, `"finalizing"`, or `"done"` |
+| `message` | `string` | Human-readable note on the stage |
+| `error` | `string \| null` | Why the operation failed; null otherwise |
+
 ---
 
 ## Client to Server Messages

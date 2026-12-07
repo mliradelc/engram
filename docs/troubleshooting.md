@@ -123,6 +123,21 @@ If Engram sits behind a reverse proxy (nginx, openresty, Traefik, Caddy, a NAS's
 proxy), saving a review can come back with **504 Gateway Time-out** while a large title is
 being moved into the library. **This does not mean the save failed.**
 
+**Current versions avoid the 504 on Process.** The review page's **Process** button now
+sends your selections to `POST /api/jobs/{id}/process`, which answers at once and does the
+work in the background, so no request stays open for the move. A status bar appears under
+the header as soon as you click: it names the stage Engram is in (submitting selections,
+processing titles, moving bytes, verifying), counts the seconds, and turns into a real
+percentage once the copy reports its size. The page goes back to the dashboard only when
+the work has finished, and stays with the error shown if it failed. The **Debug** button in
+the review header opens a panel under the progress bar with the operation's stage, the
+page's recent requests and live events, and the move's bytes, speed and time left; **Copy
+JSON** copies it for a bug report (keys and tokens are never included).
+
+The rest of this section applies to the per-title **Save** and **Select** buttons, which
+still wait for the move, and to an older backend: when the new endpoint is missing, or its
+request dies in transport, the page falls back to the old blocking sequence.
+
 The save request stays open for the whole move. When staging and the library are on
 different disks (local staging, library on a network share), the move is a full copy, and a
 Blu-ray title of around 40 GB can take tens of minutes over the network. The proxy stops

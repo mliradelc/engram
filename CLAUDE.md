@@ -417,6 +417,7 @@ frontend merges updates (`{...job, ...message}`) without blanking existing value
 | `subtitle_event` | `job_id`, `status`, `downloaded`, `total`, `failed_count` | Subtitle download progress |
 | `backup_progress` | `job_id`, `current_bytes`, `total_bytes`, `speed`, `eta` | Full-disc backup copy progress |
 | `move_progress` | `job_id`, `title_index`, `source_name`, `current_bytes`, `total_bytes`, `speed`, `eta`, `done` (flat, every key always present) | Cross-device organize copy progress; `done: true` once per title after the destination's size was verified against the source's (`MoveProgressReporter`, `app/services/move_progress.py`) |
+| `operation_progress` | `job_id`, `operation_id`, `status`, `stage`, `message`, `error` (flat, every key always present) | Stage transition of a non-blocking review Process (`POST /api/jobs/{id}/process` answers 202; `GET /api/jobs/{id}/operation` is the poll backstop; registry `app/services/review_operation.py`, SPEC-052) |
 | `drive_event` | `drive_id`, `event` (`"inserted"`\|`"removed"`), `volume_label` | Physical disc inserted/removed |
 | `drive_armed` | `drive_id`, `identity` (`null` = disarmed) | Manual identity armed on a drive |
 | `parked_discs` | `discs` | Discs parked awaiting action |

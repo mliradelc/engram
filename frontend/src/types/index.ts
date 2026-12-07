@@ -499,7 +499,46 @@ export interface DriveArmedMessage {
     } | null;
 }
 
+/** Status of a non-blocking review Process (`POST /api/jobs/{id}/process`, SPEC-052). */
+export type OperationStatus = 'running' | 'succeeded' | 'failed';
+export type OperationStage = 'queued' | 'submitting' | 'processing' | 'organizing' | 'finalizing' | 'done';
+
+/**
+ * Stage transition of a review Process. Flat, every key always present;
+ * `error` is null unless `status` is `failed`. Bytes of the move itself still
+ * arrive as `move_progress`.
+ */
+export interface OperationProgressMessage {
+    type: 'operation_progress';
+    job_id: number;
+    operation_id: string;
+    status: OperationStatus;
+    stage: OperationStage;
+    message: string;
+    error: string | null;
+}
+
+/**
+ * `GET /api/jobs/{id}/operation`. After a backend restart the registry is
+ * empty and `status`/`stage` are `unknown`: fall back to the job's state.
+ */
+export interface OperationRecord {
+    operation_id: string | null;
+    job_id: number;
+    status: OperationStatus | 'unknown';
+    stage: OperationStage | 'unknown';
+    message: string;
+    decision_count: number;
+    started_at: string | null;
+    updated_at: string | null;
+    finished_at: string | null;
+    error: string | null;
+    job_state: JobState | null;
+    result?: Record<string, number> | null;
+}
+
 export type WebSocketMessage =
+    | OperationProgressMessage
     | DriveEvent
     | JobUpdate
     | TitleUpdate

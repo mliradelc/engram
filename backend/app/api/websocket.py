@@ -391,6 +391,37 @@ class ConnectionManager:
             }
         )
 
+    async def broadcast_operation_progress(
+        self,
+        job_id: int,
+        *,
+        operation_id: str,
+        status: str,
+        stage: str,
+        message: str = "",
+        error: str | None = None,
+    ) -> None:
+        """Broadcast a stage transition of a non-blocking review Process (SPEC-052).
+
+        Flat and with every key always present, like ``move_progress``: the
+        review page reads the fields straight off the message. ``status`` is
+        ``running|succeeded|failed``; ``stage`` is
+        ``queued|submitting|processing|organizing|finalizing|done``. ``error``
+        is None unless the operation failed. Byte progress of the move itself
+        still arrives as ``move_progress``; this only says which stage is live.
+        """
+        await self.broadcast(
+            {
+                "type": "operation_progress",
+                "job_id": job_id,
+                "operation_id": operation_id,
+                "status": status,
+                "stage": stage,
+                "message": message,
+                "error": error,
+            }
+        )
+
     async def broadcast_encode_progress(
         self,
         *,

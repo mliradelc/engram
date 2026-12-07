@@ -130,6 +130,25 @@ class EventBroadcaster:
             done=done,
         )
 
+    async def broadcast_operation_progress(
+        self,
+        job_id: int,
+        operation_id: str,
+        status: str,
+        stage: str,
+        message: str = "",
+        error: str | None = None,
+    ) -> None:
+        """Broadcast a review Process stage transition (see ConnectionManager)."""
+        await self._ws.broadcast_operation_progress(
+            job_id,
+            operation_id=operation_id,
+            status=status,
+            stage=stage,
+            message=message,
+            error=error,
+        )
+
     # --- Title Discovery Events ---
 
     async def broadcast_titles_discovered(
