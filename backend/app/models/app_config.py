@@ -177,6 +177,17 @@ class AppConfig(SQLModel, table=True):
     # confirming each disc by hand beats discovering a mis-file after the move.
     always_review: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
+    # SPEC-056: Engram curates by itself. Discards copyright loops and trailers,
+    # picks the cut closest to the TMDB runtime among distinct alternate cuts.
+    # server_default 0: an opt-in feature must read a NULL as disabled.
+    auto_curate: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # SPEC-057: with always_review on, a held movie review the principal leaves
+    # untouched this many minutes is resolved by auto_curate with the machine's
+    # selected feature. Only movie reviews with a selected, ripped feature qualify.
+    auto_curate_review_timeout_minutes: int = Field(
+        default=180, sa_column_kwargs={"server_default": text("180")}
+    )
+
     # Write a full decrypted disc copy under backup_path after identification and
     # extract from that copy instead of the drive. server_default 0, like
     # discord_notify_ripped: an opt-in feature must read a NULL as disabled.

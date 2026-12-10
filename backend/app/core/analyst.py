@@ -302,6 +302,7 @@ MOVIE_RUNTIME_TOLERANCE_MIN = 10  # minutes a title may fall short of the TMDB r
 MOVIE_EXTENDED_ALLOWANCE_MIN = 45  # minutes a title may exceed runtime (extended/director's cut)
 MOVIE_FALLBACK_PROXIMITY = 0.75  # no-runtime: candidate if >= 75% of the longest eligible title
 MOVIE_CANDIDATE_BITRATE_FLOOR = 0.4  # drop candidates below 40% of the top candidate's bitrate
+MOVIE_DISTINCT_CUT_SECONDS = 60  # cuts closer than this are obfuscation, never auto-picked
 
 
 @dataclass
@@ -331,6 +332,7 @@ def select_movie_main_feature(
     runtime_minutes: int | None,
     *,
     min_feature_duration: int = MOVIE_MIN_FEATURE_DURATION,
+    prefer_runtime_cut: bool = False,
 ) -> MainFeatureDecision:
     """Pick the main feature among a movie disc's titles.
 
@@ -339,6 +341,11 @@ def select_movie_main_feature(
     that happen to sit near the runtime. Review is only required when 2+ titles
     remain plausible features (theatrical vs. extended cut, or copy-protection
     playlist duplication); everything else is tagged as an extra.
+
+    ``prefer_runtime_cut`` (``auto_curate``, SPEC-056): among DISTINCT cuts,
+    pick the one nearest the TMDB runtime instead of asking. Obfuscation
+    playlists (cuts within ``MOVIE_DISTINCT_CUT_SECONDS``), a tie, or no
+    runtime still go to review.
     """
     if not titles:
         return MainFeatureDecision(feature_index=None)
@@ -383,6 +390,11 @@ def select_movie_main_feature(
 
     if len(candidates) == 1:
         return _single_feature(titles, candidates[0])
+
+    if prefer_runtime_cut and runtime_minutes and runtime_minutes > 0:
+        picked = _closest_distinct_cut(candidates, runtime_minutes)
+        if picked is not None:
+            return _single_feature(titles, picked)
 
     candidate_indices = [t.index for t in candidates]
     extras = [t.index for t in titles if t.index not in candidate_indices]
@@ -466,6 +478,24 @@ def _filter_by_bitrate(candidates: list[TitleInfo]) -> list[TitleInfo]:
     if top <= 0:
         return candidates
     return [t for t in candidates if _bitrate(t) >= top * MOVIE_CANDIDATE_BITRATE_FLOOR]
+
+
+def _closest_distinct_cut(candidates: list[TitleInfo], runtime_minutes: int) -> TitleInfo | None:
+    """The cut nearest the TMDB runtime, or None when the choice is not safe.
+
+    None when two candidates are within MOVIE_DISTINCT_CUT_SECONDS of each other
+    (playlist obfuscation) or two are equally near the runtime.
+    """
+    durations = sorted(t.duration_seconds or 0 for t in candidates)
+    if any(b - a <= MOVIE_DISTINCT_CUT_SECONDS for a, b in itertools.pairwise(durations)):
+        return None
+    target = runtime_minutes * 60
+    ranked = sorted(candidates, key=lambda t: abs((t.duration_seconds or 0) - target))
+    if abs((ranked[0].duration_seconds or 0) - target) == abs(
+        (ranked[1].duration_seconds or 0) - target
+    ):
+        return None
+    return ranked[0]
 
 
 class DiscAnalyst:
