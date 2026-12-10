@@ -663,7 +663,8 @@ class IdentificationCoordinator:
         from app.core.trash_classifier import TrashEvidence, classify_trash
         from app.services.config_service import get_config
 
-        if not getattr(await get_config(), "auto_curate", False):
+        # `is True`, not truthiness: a mocked config's auto attribute is truthy.
+        if getattr(await get_config(), "auto_curate", False) is not True:
             return
         mappings = {m.index: m for m in self._get_discdb_mappings(job_id)}
         evidence = [

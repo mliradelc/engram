@@ -93,3 +93,15 @@ async def test_nothing_happens_when_disabled(monkeypatch):
     async with _unit_session_factory() as session:
         await _coord()._skip_trash_titles_before_rip(session, job_id, _scan())
     assert all(t.state == TitleState.PENDING for t in (await _titles(job_id)).values())
+
+
+async def test_a_mocked_flag_is_not_an_opt_in(monkeypatch):
+    """`is True`, not truthiness: a MagicMock config's auto_curate must not skip."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(ws_manager, "broadcast_title_update", AsyncMock())
+    monkeypatch.setattr(config_service_module, "get_config", AsyncMock(return_value=MagicMock()))
+    job_id = await _seed()
+    async with _unit_session_factory() as session:
+        await _coord()._skip_trash_titles_before_rip(session, job_id, _scan())
+    assert all(t.state == TitleState.PENDING for t in (await _titles(job_id)).values())
