@@ -5,6 +5,7 @@ import type { NavItem } from "../../navigation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { IcoSettings, IcoLibrary, IcoDisc } from "../icons";
 import { sv } from "./tokens";
+import { SV_TOPBAR_HEIGHT } from "./layout";
 import { SvMark } from "./SvMark";
 import { Wordmark } from "./Wordmark";
 import { SvBadge } from "./SvBadge";
@@ -90,7 +91,7 @@ export function SvTopBar({
   };
 
   const root: CSSProperties = {
-    height: 76,
+    height: SV_TOPBAR_HEIGHT,
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
