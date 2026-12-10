@@ -291,7 +291,7 @@ export interface ReviewDecisionPayload {
   episode_code?: string | null; // e.g. "S01E01", "extra", "skip"
   edition?: string | null;
   /** Why a "skip" was discarded (SPEC-054). Only valid with episode_code "skip". */
-  discard_reason?: 'copyright_loop' | 'trailer';
+  discard_reason?: 'copyright_loop' | 'trailer' | 'game_footage' | 'play_all';
 }
 
 /**

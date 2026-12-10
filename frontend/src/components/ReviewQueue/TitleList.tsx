@@ -30,6 +30,8 @@ function assignmentLabel(
     if (selection === 'skip') {
         if (discardReason === 'copyright_loop') return { text: 'copyright loop', color: sv.inkFaint };
         if (discardReason === 'trailer') return { text: 'trailer', color: sv.inkFaint };
+        if (discardReason === 'game_footage') return { text: 'game footage', color: sv.inkFaint };
+        if (discardReason === 'play_all') return { text: 'play-all compilation', color: sv.inkFaint };
         return { text: 'discarded', color: sv.inkFaint };
     }
     // A combined track names its first episode and counts the rest — three full
