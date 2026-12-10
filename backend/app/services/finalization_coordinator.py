@@ -36,7 +36,8 @@ from app.services.ripping_helpers import find_title_output
 
 logger = logging.getLogger(__name__)
 
-from app.services import encode_hook  # noqa: E402  (post-organize encoding hook)
+# encode_hook: post-organize encoding hook; library_publisher: post-encode publish (SPEC-055)
+from app.services import encode_hook, library_publisher  # noqa: E402
 
 # The hook never imports the API layer; it publishes encode progress through this.
 encode_hook.set_progress_publisher(ws_manager.broadcast_encode_progress)
@@ -102,16 +103,9 @@ async def _encode_and_still_organizing(session, job, targets: dict[str, dict | N
     """
     if not targets:
         return True
-    # Captured here, in async context: the worker thread has no loop.
-    _encode_loop = asyncio.get_running_loop()
     for _path, _ctx in targets.items():
         try:
-            await asyncio.to_thread(
-                encode_hook.after_organize,
-                _path,
-                context=_ctx,
-                loop=_encode_loop,
-            )
+            await _encode_then_publish(_path, _ctx)
         except Exception:  # noqa: BLE001 - the hook is fail-open
             logger.error(
                 f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
@@ -126,6 +120,27 @@ async def _encode_and_still_organizing(session, job, targets: dict[str, dict | N
         )
         return False
     return True
+
+
+async def _encode_then_publish(path: str, context: dict | None) -> None:
+    """Encode a filed path, then publish it to Jellyfin when enabled (SPEC-055)."""
+    # Captured here, in async context: the worker thread has no loop.
+    loop = asyncio.get_running_loop()
+    await asyncio.to_thread(encode_hook.after_organize, path, context=context, loop=loop)
+    try:
+        if not library_publisher.is_enabled():
+            return
+        from app.services.config_service import get_config as get_db_config
+
+        cfg = await get_db_config()
+        await asyncio.to_thread(
+            library_publisher.publish_after_encode,
+            path,
+            cfg.library_movies_path,
+            cfg.library_tv_path,
+        )
+    except Exception:  # noqa: BLE001 - publish is fail-open; the staging copy is untouched
+        logger.exception(f"Library publish failed for {path}")
 
 
 _MATCHER_REFUSAL_CODES = {REFERENCES_UNREADABLE_ERROR_CODE, AUDIO_LANGUAGE_ERROR_CODE}
@@ -2659,13 +2674,8 @@ class FinalizationCoordinator:
                     # Encode after the state is durable: a ~80 min encode must not gate the
                     # commit, or the title reads REVIEW/file_exists after its file has moved.
                     if _encode_pending:
-                        # Captured here, in async context: the worker thread has no loop.
-                        _encode_loop = asyncio.get_running_loop()
-                        await asyncio.to_thread(
-                            encode_hook.after_organize,
-                            _encode_pending,
-                            context=_encode_context(job, disc_title),
-                            loop=_encode_loop,
+                        await _encode_then_publish(
+                            _encode_pending, _encode_context(job, disc_title)
                         )
                         _encode_pending = None
                     await ws_manager.broadcast_title_update(
@@ -2968,14 +2978,7 @@ class FinalizationCoordinator:
                 # Encode after the state is durable: a ~80 min encode must not gate the
                 # commit, or the title reads REVIEW/file_exists after its file has moved.
                 if _encode_pending:
-                    # Captured here, in async context: the worker thread has no loop.
-                    _encode_loop = asyncio.get_running_loop()
-                    await asyncio.to_thread(
-                        encode_hook.after_organize,
-                        _encode_pending,
-                        context=_encode_context(job, disc_title),
-                        loop=_encode_loop,
-                    )
+                    await _encode_then_publish(_encode_pending, _encode_context(job, disc_title))
                     _encode_pending = None
                 await ws_manager.broadcast_title_update(
                     job_id,
