@@ -168,9 +168,11 @@ export type TitleAction = 'episode' | 'extra' | 'discard' | 'copyright' | 'skip'
  * Why a title was discarded. An allowlist the server enforces too
  * (`DiscardReason` in backend/app/api/routes.py): never free text.
  */
-export type DiscardReason = 'copyright_loop';
+export type DiscardReason = 'copyright_loop' | 'trailer';
 
 export const COPYRIGHT_LOOP_REASON: DiscardReason = 'copyright_loop';
+export const TRAILER_REASON: DiscardReason = 'trailer';
+const DISCARD_REASONS: readonly DiscardReason[] = [COPYRIGHT_LOOP_REASON, TRAILER_REASON];
 
 /**
  * The discard reason the server recorded on a title, read from its
@@ -179,9 +181,8 @@ export const COPYRIGHT_LOOP_REASON: DiscardReason = 'copyright_loop';
  */
 export function savedDiscardReason(title: DiscTitle): DiscardReason | undefined {
     if (title.matched_episode !== 'skip') return undefined;
-    return parseMatchDetails(title).discard_reason === COPYRIGHT_LOOP_REASON
-        ? COPYRIGHT_LOOP_REASON
-        : undefined;
+    const raw = parseMatchDetails(title).discard_reason;
+    return DISCARD_REASONS.find((reason) => reason === raw);
 }
 
 /** Staged review state a title action changes. */

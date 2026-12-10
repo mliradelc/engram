@@ -431,10 +431,11 @@ class ConfigResponse(BaseModel):
 ConflictResolution = Literal["overwrite", "rename", "skip"]
 
 
-# Why a reviewer discarded a title (SPEC-054). An allowlist, never free text:
-# any other string is a 422 from the Literal, and the value is recorded in the
-# title's match_details by FinalizationCoordinator._apply_decision_fields.
-DiscardReason = Literal["copyright_loop"]
+# Why a reviewer discarded a title (SPEC-054, SPEC-056). An allowlist, never free
+# text: any other string is a 422 from the Literal, and the value is recorded in
+# the title's match_details by FinalizationCoordinator._apply_decision_fields.
+# Must equal trash_classifier.TRASH_CLASSES (test_discard_reason_allowlist.py).
+DiscardReason = Literal["copyright_loop", "trailer"]
 
 
 class _DiscardReasonMixin(BaseModel):

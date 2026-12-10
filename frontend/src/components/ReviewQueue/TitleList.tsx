@@ -28,9 +28,9 @@ function assignmentLabel(
     if (!selection) return { text: 'needs review', color: sv.yellow };
     if (selection === 'extra') return { text: 'extra', color: sv.cyan };
     if (selection === 'skip') {
-        return discardReason === 'copyright_loop'
-            ? { text: 'copyright loop', color: sv.inkFaint }
-            : { text: 'discarded', color: sv.inkFaint };
+        if (discardReason === 'copyright_loop') return { text: 'copyright loop', color: sv.inkFaint };
+        if (discardReason === 'trailer') return { text: 'trailer', color: sv.inkFaint };
+        return { text: 'discarded', color: sv.inkFaint };
     }
     // A combined track names its first episode and counts the rest — three full
     // episode titles would push the real information off the end of the row.

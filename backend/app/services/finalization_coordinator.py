@@ -18,6 +18,7 @@ from app.core.episode_codes import canonical_assignment_code, normalize_episode_
 from app.core.languages import language_name
 from app.core.organizer import check_library_writable
 from app.core.security import sanitize_log_value
+from app.core.trash_classifier import COPYRIGHT_LOOP, TRASH_CLASSES
 from app.database import async_session
 from app.matcher.subtitle_utils import AUDIO_LANGUAGE_ERROR_CODE, REFERENCES_UNREADABLE_ERROR_CODE
 from app.models import DiscJob, JobState
@@ -556,10 +557,12 @@ def _has_file_exists(existing: str | None) -> bool:
 UNSELECTED_BY_USER_REASON = "Unselected by user"
 
 
-# Why a reviewer discarded a title (SPEC-054). The route's ``DiscardReason``
-# Literal is the allowlist; this is the stored key and the one value it admits.
+# Why a title was discarded (SPEC-054, SPEC-056). The route's ``DiscardReason``
+# Literal mirrors TRASH_DISCARD_REASONS; a title carrying any of them is trash
+# and is never filed, not even as an extra.
 DISCARD_REASON_KEY = "discard_reason"
-COPYRIGHT_LOOP_REASON = "copyright_loop"
+COPYRIGHT_LOOP_REASON = COPYRIGHT_LOOP
+TRASH_DISCARD_REASONS = TRASH_CLASSES
 
 
 def _discard_reason(match_details: str | None) -> str | None:
@@ -2022,10 +2025,10 @@ class FinalizationCoordinator:
                         else:
                             # Answering a library conflict keeps the other rips (see
                             # above), and the organizer's folder scan then files them
-                            # as Extras. A title the reviewer discarded as a copyright
-                            # loop must never become an extra (SPEC-054), so its rip
-                            # is removed like an unselected cut. Plain Discard is
-                            # left exactly as it was.
+                            # as Extras. A title discarded as trash (a copyright loop
+                            # or a trailer, SPEC-054/056) must never become an extra,
+                            # so its rip is removed like an unselected cut. Plain
+                            # Discard is left exactly as it was.
                             loop_statement = select(DiscTitle).where(
                                 DiscTitle.job_id == job_id,
                                 DiscTitle.id != title_id,
@@ -2035,7 +2038,7 @@ class FinalizationCoordinator:
                             unselected_titles = [
                                 t
                                 for t in (await session.execute(loop_statement)).scalars().all()
-                                if _discard_reason(t.match_details) == COPYRIGHT_LOOP_REASON
+                                if _discard_reason(t.match_details) in TRASH_DISCARD_REASONS
                             ]
 
                         # A manual import's files are the user's originals, not
