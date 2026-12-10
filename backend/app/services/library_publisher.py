@@ -12,11 +12,13 @@ Jellyfin root named by the env var:
 
 Unset = disabled (today's behaviour). Guarantees: never publishes a file with
 no encode record (the surviving half of the boundary law), never overwrites a
-library file, never deletes anything, never raises.
+library file, never re-publishes a movie already in the library (by TMDB id or
+normalized title+year, no bypass), never deletes anything, never raises.
 """
 
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -49,8 +51,54 @@ def _roots_for(src: Path, movies_lib: str | None, tv_lib: str | None) -> tuple[P
     return None
 
 
+_TMDB_TAG_RE = re.compile(r"\[tmdbid-(\d+)\]", re.IGNORECASE)
+_PAREN_YEAR_RE = re.compile(r"\(\d{4}\)")
+
+
+def _norm_title(s: str) -> str:
+    """Casefold and drop everything that is not a letter or digit."""
+    return re.sub(r"[^a-z0-9]+", "", s.casefold())
+
+
+def _entry_matches(entry_name: str, identity: dict) -> bool:
+    """True when an existing library folder is this same title."""
+    tmdb = identity.get("tmdb_id")
+    tag = _TMDB_TAG_RE.search(entry_name)
+    if tmdb and tag and int(tag.group(1)) == int(tmdb):
+        return True
+    title = identity.get("detected_title") or ""
+    if not title:
+        return False
+    base = _PAREN_YEAR_RE.sub(" ", _TMDB_TAG_RE.sub(" ", entry_name))
+    if _norm_title(base) != _norm_title(title):
+        return False
+    year = identity.get("tmdb_year")
+    return year is None or f"({year})" in entry_name
+
+
+def _already_in_library(publish_root: Path, identity: dict | None) -> bool:
+    """True when this movie already exists in the library (no-resubmission rule).
+
+    Only movies are matched by identity. For an episode/extra of a show, an
+    existing series folder is expected and gap fills are allowed; the exact-path
+    no-overwrite check in publish_after_encode still protects the episode itself.
+    """
+    if not identity:
+        return False
+    if str(identity.get("content_type") or "").lower() == "tv":
+        return False
+    if not publish_root.is_dir():
+        return False
+    return any(
+        entry.is_dir() and _entry_matches(entry.name, identity) for entry in publish_root.iterdir()
+    )
+
+
 def publish_after_encode(
-    src_path: str, library_movies_path: str | None, library_tv_path: str | None
+    src_path: str,
+    library_movies_path: str | None,
+    library_tv_path: str | None,
+    identity: dict | None = None,
 ) -> Path | None:
     """Copy ``src_path``'s encode into the Jellyfin library; the destination or None."""
     try:
@@ -66,6 +114,12 @@ def publish_after_encode(
         chosen = Path(av1) if av1 else src
         if not chosen.is_file():
             logger.warning("Library publish: encode output missing for %s: %s", src.name, chosen)
+            return None
+        if _already_in_library(publish_root, identity):
+            logger.warning(
+                "Library publish: not published, title already in library: %s",
+                identity.get("detected_title"),
+            )
             return None
         rel = src.resolve(strict=False).relative_to(lib_root).with_suffix(chosen.suffix)
         dest = publish_root / rel

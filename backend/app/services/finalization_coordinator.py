@@ -138,6 +138,7 @@ async def _encode_then_publish(path: str, context: dict | None) -> None:
             path,
             cfg.library_movies_path,
             cfg.library_tv_path,
+            context,
         )
     except Exception:  # noqa: BLE001 - publish is fail-open; the staging copy is untouched
         logger.exception(f"Library publish failed for {path}")

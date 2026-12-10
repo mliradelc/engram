@@ -62,3 +62,78 @@ def test_file_outside_the_staging_library_is_ignored(tmp_path, monkeypatch):
     stray.write_bytes(b"x")
     encode_hook._write_marker(stray, None, "passthrough")
     assert lp.publish_after_encode(str(stray), str(staging_lib), None) is None
+
+
+def _encode(tmp_path, src, name):
+    enc = tmp_path / "encode-out" / name / src.name
+    enc.parent.mkdir(parents=True)
+    enc.write_bytes(b"av1" * 10)
+    encode_hook._write_marker(src, enc, "av1")
+    return enc
+
+
+def test_movie_already_in_library_by_tmdbid_is_not_republished(tmp_path, monkeypatch):
+    staging_lib, jelly, src = _setup(tmp_path, monkeypatch)
+    _encode(tmp_path, src, "film")
+    existing_dir = jelly / "Film (2010) [tmdbid-42]"
+    existing_dir.mkdir(parents=True)
+    dummy = existing_dir / "Film (2010) [tmdbid-42].mkv"
+    dummy.write_bytes(b"old")
+    identity = {"content_type": "movie", "detected_title": "Film", "tmdb_id": 42, "tmdb_year": 2010}
+    assert lp.publish_after_encode(str(src), str(staging_lib), None, identity) is None
+    assert dummy.read_bytes() == b"old"
+    assert not (jelly / "Film (2010)").exists()
+
+
+def test_movie_already_in_library_by_title_and_year_is_not_republished(tmp_path, monkeypatch):
+    staging_lib, jelly, src = _setup(tmp_path, monkeypatch)
+    _encode(tmp_path, src, "film")
+    existing_dir = jelly / "Film (2010)"
+    existing_dir.mkdir(parents=True)
+    dummy = existing_dir / "film-old-name.mkv"
+    dummy.write_bytes(b"old")
+    for tmdb_id in (None, 1234):
+        identity = {
+            "content_type": "movie",
+            "detected_title": "Film",
+            "tmdb_id": tmdb_id,
+            "tmdb_year": 2010,
+        }
+        assert lp.publish_after_encode(str(src), str(staging_lib), None, identity) is None
+    assert dummy.read_bytes() == b"old"
+    assert not (existing_dir / "Film (2010).mkv").exists()
+
+
+def test_new_movie_with_distinct_identity_is_published(tmp_path, monkeypatch):
+    staging_lib, jelly, src = _setup(tmp_path, monkeypatch)
+    enc = _encode(tmp_path, src, "film")
+    (jelly / "Film (2011) [tmdbid-5]").mkdir(parents=True)  # unrelated title in the library
+    identity = {
+        "content_type": "movie",
+        "detected_title": "Other Film",
+        "tmdb_id": 99,
+        "tmdb_year": 2020,
+    }
+    dest = lp.publish_after_encode(str(src), str(staging_lib), None, identity)
+    assert dest == jelly / "Film (2010)" / "Film (2010).mkv"
+    assert dest.read_bytes() == enc.read_bytes()
+
+
+def test_new_episode_of_existing_show_is_published(tmp_path, monkeypatch):
+    staging_lib, jelly, _ = _setup(tmp_path, monkeypatch)
+    tv_root = jelly / "show"
+    monkeypatch.setenv(lp.ENV_TV, str(tv_root))
+    staging_tv = tmp_path / "engram_tv"
+    show = "Show (2010) [tmdbid-7]"
+    existing = tv_root / show / "Season 01" / "Show - S01E01.mkv"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"ep1")
+    src = staging_tv / show / "Season 01" / "Show - S01E02.mkv"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"raw" * 100)
+    enc = _encode(tmp_path, src, "ep2")
+    identity = {"content_type": "tv", "detected_title": "Show", "tmdb_id": 7, "tmdb_year": 2010}
+    dest = lp.publish_after_encode(str(src), str(staging_lib), str(staging_tv), identity)
+    assert dest == tv_root / show / "Season 01" / "Show - S01E02.mkv"
+    assert dest.read_bytes() == enc.read_bytes()
+    assert existing.read_bytes() == b"ep1"
