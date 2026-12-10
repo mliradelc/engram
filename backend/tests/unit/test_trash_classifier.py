@@ -4,6 +4,8 @@ import pytest
 
 from app.core.trash_classifier import (
     COPYRIGHT_LOOP,
+    GAME_FOOTAGE,
+    PLAY_ALL,
     TRAILER,
     TRASH_CLASSES,
     TrashEvidence,
@@ -22,7 +24,7 @@ def _ev(index, seconds, audio=2, discdb_type="", name=""):
 
 
 def test_trash_classes_are_the_allowlist():
-    assert TRASH_CLASSES == frozenset({"copyright_loop", "trailer"})
+    assert TRASH_CLASSES == frozenset({"copyright_loop", "trailer", "game_footage", "play_all"})
 
 
 def test_silent_short_title_beside_a_feature_is_a_copyright_loop():
@@ -74,3 +76,51 @@ def test_catalogue_extra_named_trailer_is_a_trailer():
 )
 def test_trailer_needs_two_agreeing_signals(title):
     assert classify_trash([_ev(0, 7_200), title]) == {}
+
+
+def test_catalogue_extra_named_gameplay_is_game_footage():
+    verdicts = classify_trash(
+        [_ev(0, 7_200), _ev(1, 12 * 60, discdb_type="Extra", name="Video Game Gameplay")]
+    )
+    assert verdicts[1].kind == GAME_FOOTAGE
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        _ev(1, 12 * 60, name="Video Game Gameplay"),  # name alone (no catalogue type) is too weak
+        _ev(1, 12 * 60, discdb_type="Extra", name="Making Of"),  # nothing says game
+        _ev(1, 45 * 60, discdb_type="Extra", name="In-Game Footage"),  # too long
+        _ev(1, 12 * 60, discdb_type="MainMovie", name="Game Play"),  # catalogue says keep
+    ],
+)
+def test_game_footage_needs_two_agreeing_signals(title):
+    assert classify_trash([_ev(0, 7_200), title]) == {}
+
+
+def test_catalogue_play_all_beside_its_featurettes_is_play_all():
+    verdicts = classify_trash(
+        [
+            _ev(0, 7_200),
+            _ev(1, 30 * 60, discdb_type="Extra", name="Play All"),
+            _ev(2, 12 * 60, discdb_type="Extra", name="Making Of"),
+            _ev(3, 18 * 60, discdb_type="Extra", name="Visual Effects"),
+        ]
+    )
+    assert set(verdicts) == {1}
+    assert verdicts[1].kind == PLAY_ALL
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        # name alone (no catalogue type) is too weak
+        [_ev(0, 7_200), _ev(1, 30 * 60, name="Play All"), _ev(2, 12 * 60)],
+        # no individual featurette it could repeat: only the feature is longer than 5 min
+        [_ev(0, 7_200), _ev(1, 30 * 60, discdb_type="Extra", name="Play All"), _ev(2, 120)],
+        # over an hour is not a featurette compilation
+        [_ev(0, 7_200), _ev(1, 70 * 60, discdb_type="Extra", name="Play All"), _ev(2, 12 * 60)],
+    ],
+)
+def test_play_all_needs_two_agreeing_signals(titles):
+    assert classify_trash(titles) == {}

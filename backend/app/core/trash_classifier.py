@@ -1,8 +1,9 @@
 """Pre-rip trash detection (SPEC-056).
 
 A disc can carry titles that are neither the feature, an episode nor an extra:
-anti-piracy warning loops and trailers (for this title or any other). Max's
-standing rule: those are never filed, not even as extras.
+anti-piracy warning loops, trailers (for this title or any other), video-game
+footage and play-all compilations that repeat the disc's own featurettes
+(SPEC-057). Max's standing rule: those are never filed, not even as extras.
 
 Conservative by construction. A title is trash only when every available
 signal agrees; anything else returns no verdict and the title follows the
@@ -18,15 +19,26 @@ from dataclasses import dataclass
 
 COPYRIGHT_LOOP = "copyright_loop"
 TRAILER = "trailer"
+GAME_FOOTAGE = "game_footage"
+PLAY_ALL = "play_all"
 # The allowlist of discard reasons. routes.DiscardReason must list exactly these
 # (pinned by tests/unit/test_discard_reason_allowlist.py).
-TRASH_CLASSES = frozenset({COPYRIGHT_LOOP, TRAILER})
+TRASH_CLASSES = frozenset({COPYRIGHT_LOOP, TRAILER, GAME_FOOTAGE, PLAY_ALL})
 
 COPYRIGHT_LOOP_MAX_SECONDS = 15 * 60
 TRAILER_MAX_SECONDS = 4 * 60
+GAME_FOOTAGE_MAX_SECONDS = 30 * 60
+PLAY_ALL_MAX_SECONDS = 60 * 60
+# A play-all only repeats something when the disc also carries the individual
+# featurettes: another title (not the feature) at least this long.
+PLAY_ALL_FEATURETTE_MIN_SECONDS = 5 * 60
 
 _TRAILER_NAME_RE = re.compile(
     r"\b(trailers?|teasers?|tv spots?|previews?|sneak peeks?)\b", re.IGNORECASE
+)
+_GAME_RE = re.compile(r"\b(gameplay|game play|video game|game footage|in-game)\b", re.IGNORECASE)
+_PLAY_ALL_RE = re.compile(
+    r"\b(play all|all featurettes|featurette compilation|complete extras)\b", re.IGNORECASE
 )
 # A catalogue that calls a title one of these is never overruled.
 _KEEP_DISCDB_TYPES = frozenset({"mainmovie", "episode"})
@@ -77,5 +89,33 @@ def classify_trash(titles: Iterable[TrashEvidence]) -> dict[int, TrashVerdict]:
         if 0 < seconds <= TRAILER_MAX_SECONDS and (dtype == "trailer" or named_trailer):
             verdicts[t.index] = TrashVerdict(
                 t.index, TRAILER, f"Auto-discarded: catalogued as a trailer ({seconds}s)"
+            )
+            continue
+        name = t.catalogue_name or ""
+        if (
+            0 < seconds <= GAME_FOOTAGE_MAX_SECONDS
+            and dtype in ("extra", "trailer")
+            and _GAME_RE.search(name)
+        ):
+            verdicts[t.index] = TrashVerdict(
+                t.index,
+                GAME_FOOTAGE,
+                f"Auto-discarded: catalogued as video-game footage ({seconds}s)",
+            )
+            continue
+        if (
+            0 < seconds <= PLAY_ALL_MAX_SECONDS
+            and dtype == "extra"
+            and _PLAY_ALL_RE.search(name)
+            and any(
+                o.index not in (t.index, longest)
+                and (o.duration_seconds or 0) > PLAY_ALL_FEATURETTE_MIN_SECONDS
+                for o in items
+            )
+        ):
+            verdicts[t.index] = TrashVerdict(
+                t.index,
+                PLAY_ALL,
+                f"Auto-discarded: a play-all compilation of the disc's featurettes ({seconds}s)",
             )
     return verdicts

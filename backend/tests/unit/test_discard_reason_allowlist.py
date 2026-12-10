@@ -25,3 +25,9 @@ def test_trailer_reason_is_accepted_on_a_discard():
 def test_trailer_reason_rejected_off_a_discard():
     with pytest.raises(ValidationError):
         ReviewRequest(title_id=1, episode_code="S01E01", discard_reason="trailer")
+
+
+@pytest.mark.parametrize("reason", ["game_footage", "play_all"])
+def test_spec057_reasons_are_accepted_on_a_discard(reason):
+    req = ReviewRequest(title_id=1, episode_code="skip", discard_reason=reason)
+    assert req.discard_reason == reason

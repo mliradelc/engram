@@ -437,7 +437,7 @@ ConflictResolution = Literal["overwrite", "rename", "skip"]
 # text: any other string is a 422 from the Literal, and the value is recorded in
 # the title's match_details by FinalizationCoordinator._apply_decision_fields.
 # Must equal trash_classifier.TRASH_CLASSES (test_discard_reason_allowlist.py).
-DiscardReason = Literal["copyright_loop", "trailer"]
+DiscardReason = Literal["copyright_loop", "trailer", "game_footage", "play_all"]
 
 
 class _DiscardReasonMixin(BaseModel):
