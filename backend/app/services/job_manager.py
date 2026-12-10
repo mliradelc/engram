@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -283,6 +283,8 @@ class JobManager:
         # Stale-job watchdog: monotonic timestamp of the last progress signal per job.
         self._last_activity: dict[int, float] = {}
         self._watchdog_task: asyncio.Task | None = None
+        # SPEC-057: resolves a held movie review after the principal's grace period.
+        self._auto_curate_task: asyncio.Task | None = None
         # Stall-signal push (#718): last looks_stuck value sent per job.
         self._stall_task: asyncio.Task | None = None
         self._stall_sent: dict[int, bool] = {}
@@ -468,6 +470,8 @@ class JobManager:
             self._watchdog_task = asyncio.create_task(self._watchdog_loop())
         # The stall signal is independent of the watchdog: it is advisory UI state.
         self._stall_task = asyncio.create_task(self._stall_loop())
+        # Always started: the loop reads auto_curate each tick, so the toggle is live.
+        self._auto_curate_task = asyncio.create_task(self._auto_curate_review_loop())
 
         logger.info(
             f"Job manager started (asr_device={_asr_runtime.device}, "
@@ -581,6 +585,15 @@ class JobManager:
                 # Expected: we just cancelled the watchdog loop above.
                 pass
             self._watchdog_task = None
+
+        if self._auto_curate_task:
+            self._auto_curate_task.cancel()
+            try:
+                await self._auto_curate_task
+            except asyncio.CancelledError:
+                # Expected: we just cancelled the auto-curate loop above.
+                pass
+            self._auto_curate_task = None
 
         if self._stall_task:
             self._stall_task.cancel()
@@ -2586,6 +2599,137 @@ class JobManager:
             logger.info("Watchdog loop cancelled")
             raise
 
+    async def _touch_review_job(self, job_id: int) -> None:
+        """Restart a held review's grace clock: a review action is activity (SPEC-057).
+
+        ``updated_at`` is what the auto-curate loop measures from. Best effort: a
+        failed touch must never block the principal's own decision.
+        """
+        try:
+            async with async_session() as session:
+                job = await session.get(DiscJob, job_id)
+                if job is None or job.state != JobState.REVIEW_NEEDED:
+                    return
+                job.updated_at = datetime.now(UTC)
+                session.add(job)
+                await session.commit()
+        except Exception as e:
+            logger.warning(
+                f"Job {sanitize_log_value(job_id)}: could not touch review clock: {e}",
+                exc_info=True,
+            )
+
+    async def _auto_curate_review_tick(self, config, now: datetime | None = None) -> list[int]:
+        """Apply the selected feature of every movie review held past its grace period.
+
+        Only the ``always_review`` hold qualifies (``MOVIE_ALWAYS_REVIEW_REASON``,
+        which a conflict or ambiguity review replaces), with no identity prompt,
+        exactly one selected non-extra title whose rip is still on disk, and no
+        review operation in flight. A missing file is skipped rather than applied
+        because ``apply_review`` would re-rip it from a drive that is usually empty.
+        Returns the job ids applied.
+        """
+        if not getattr(config, "auto_curate", False):
+            return []
+        timeout = getattr(config, "auto_curate_review_timeout_minutes", 180)
+        if timeout is None or timeout <= 0:
+            return []
+        now = now or datetime.now(UTC)
+        cutoff = now - timedelta(minutes=timeout)
+
+        from app.services.review_operation import review_operations
+
+        active_for = getattr(review_operations, "active_for", None)
+
+        due: list[tuple[int, int, int]] = []
+        async with async_session() as session:
+            result = await session.execute(
+                select(DiscJob)
+                .where(DiscJob.state == JobState.REVIEW_NEEDED)
+                .where(DiscJob.content_type == ContentType.MOVIE)
+                .order_by(DiscJob.id)
+            )
+            for job in result.scalars().all():
+                last = job.updated_at
+                if last is None:
+                    continue
+                if last.tzinfo is None:  # SQLite hands back naive UTC
+                    last = last.replace(tzinfo=UTC)
+                if last > cutoff:
+                    continue
+                if job.review_reason != MOVIE_ALWAYS_REVIEW_REASON or job.identity_prompt_json:
+                    continue
+                if active_for is not None and active_for(job.id):
+                    continue
+                titles = (
+                    (
+                        await session.execute(
+                            select(DiscTitle)
+                            .where(DiscTitle.job_id == job.id)
+                            .order_by(DiscTitle.title_index)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                features = [
+                    t
+                    for t in titles
+                    if t.is_selected
+                    and not t.is_extra
+                    and t.output_filename
+                    and t.state not in (TitleState.COMPLETED, TitleState.FAILED)
+                ]
+                if len(features) != 1 or not Path(features[0].output_filename).exists():
+                    continue
+                held_min = int((now - last).total_seconds() // 60)
+                due.append((job.id, features[0].id, held_min))
+
+        applied: list[int] = []
+        for job_id, title_id, held_min in due:
+            try:
+                logger.info(
+                    "Auto-curate: job %s held %s min without action, applying selected feature %s",
+                    job_id,
+                    held_min,
+                    title_id,
+                )
+                await self.apply_review(job_id, title_id)
+                applied.append(job_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(
+                    f"Auto-curate: applying feature {title_id} of job {job_id} failed: {e}",
+                    exc_info=True,
+                )
+        return applied
+
+    async def _auto_curate_review_loop(self) -> None:
+        """Every watchdog poll, resolve held movie reviews past their grace (SPEC-057)."""
+        from app.services.config_service import get_config
+
+        try:
+            while True:
+                config = None
+                try:
+                    config = await get_config()
+                except Exception as e:
+                    logger.warning(f"Auto-curate: could not load config: {e}", exc_info=True)
+                poll = (getattr(config, "watchdog_poll_seconds", 60) if config else 60) or 60
+                await asyncio.sleep(poll)
+                if config is None:
+                    continue
+                try:
+                    await self._auto_curate_review_tick(config)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.error(f"Auto-curate loop iteration failed: {e}", exc_info=True)
+        except asyncio.CancelledError:
+            logger.info("Auto-curate loop cancelled")
+            raise
+
     async def apply_review(
         self,
         job_id: int,
@@ -2596,6 +2740,7 @@ class JobManager:
         discard_reason: str | None = None,
     ) -> None:
         """Apply a user's review decision for a title."""
+        await self._touch_review_job(job_id)
         # Bind the job into the logging context: this runs straight off an API
         # handler, so without it every line the organize sweep emits (including
         # organizer.py's traceback) is tagged job=- and the diagnostics bundle's
@@ -2619,12 +2764,14 @@ class JobManager:
 
     async def file_movie_as_extras(self, job_id: int) -> int:
         """File a movie job's kept titles under the movie's Extras/ (#813)."""
+        await self._touch_review_job(job_id)
         with job_log_context(job_id):  # see apply_review (#563)
             await self._prewarmer.cancel_and_wait(job_id)
             return await self._finalization.file_movie_as_extras(job_id)
 
     async def apply_review_batch(self, job_id: int, decisions: list[dict]) -> None:
         """Apply several review decisions for a job in one atomic pass."""
+        await self._touch_review_job(job_id)
         with job_log_context(job_id):  # see apply_review (#563)
             # Inside the context for the same reason as apply_review (#642).
             await self._prewarmer.cancel_and_wait(job_id)
@@ -2925,6 +3072,7 @@ class JobManager:
 
     async def process_matched_titles(self, job_id: int) -> dict:
         """Process all matched titles for a job."""
+        await self._touch_review_job(job_id)
         # Route-driven organize sweep: bind the job so its lines land in the
         # diagnostics bundle rather than being tagged job=- (see apply_review, #563).
         with job_log_context(job_id):

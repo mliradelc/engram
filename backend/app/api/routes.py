@@ -368,6 +368,7 @@ class ConfigResponse(BaseModel):
     extras_policy: str
     always_review: bool
     auto_curate: bool
+    auto_curate_review_timeout_minutes: int
     naming_season_format: str
     naming_episode_format: str
     naming_movie_format: str
@@ -2341,6 +2342,7 @@ async def get_config() -> ConfigResponse:
         extras_policy=config.extras_policy,
         always_review=config.always_review,
         auto_curate=config.auto_curate,
+        auto_curate_review_timeout_minutes=config.auto_curate_review_timeout_minutes,
         naming_season_format=config.naming_season_format,
         naming_episode_format=config.naming_episode_format,
         naming_movie_format=config.naming_movie_format,
