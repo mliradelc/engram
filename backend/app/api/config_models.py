@@ -61,6 +61,7 @@ class ConfigUpdate(BaseModel):
     # Extras & naming
     extras_policy: str | None = None
     always_review: bool | None = None
+    auto_curate: bool | None = None
     naming_season_format: str | None = None
     naming_episode_format: str | None = None
     naming_movie_format: str | None = None
