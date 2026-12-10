@@ -4534,6 +4534,9 @@ class JobManager:
             )
             ripped_titles = [t for t in titles_result.scalars().all() if t.is_selected]
 
+            ripped_titles = await self._sweep_trailers_if_curating(
+                job, ripped_titles, session, import_files=import_files
+            )
             if len(ripped_titles) > 1:
                 sent_to_review = await self._resolve_multi_title_movie(
                     job, job_id, ripped_titles, session
@@ -4818,6 +4821,49 @@ class JobManager:
                 f"(kind={sanitize_log_value(prompt.get('kind'))}) → REVIEW_NEEDED"
             )
         return True
+
+    async def _sweep_trailers_if_curating(
+        self, job: DiscJob, ripped_titles: list[DiscTitle], session, *, import_files: bool
+    ) -> list[DiscTitle]:
+        """SPEC-056: move confident trailers aside before feature/extras resolution.
+
+        Never for imports (the user's own files) and only with auto_curate plus a
+        configured AI provider; returns the titles still in play. Best effort
+        (R-1): any error before the commit leaves every title in play.
+        """
+        from app.core.ai_client import ai_is_configured
+        from app.services.config_service import get_config
+
+        if import_files or len(ripped_titles) < 2:
+            return ripped_titles
+        try:
+            from app.services.trash_sweeper import (
+                make_llm_trailer_verdict,
+                sweep_post_rip_trailers,
+            )
+
+            config = await get_config()
+            if getattr(config, "auto_curate", False) is not True or not ai_is_configured(
+                config.ai_provider, config.ai_api_key
+            ):
+                return ripped_titles
+            verdict = make_llm_trailer_verdict(config, job.detected_title or job.volume_label)
+            discarded = await sweep_post_rip_trailers(ripped_titles, verdict=verdict)
+        except Exception as e:
+            logger.warning(
+                f"Job {sanitize_log_value(job.id)}: trailer sweep skipped: {e}", exc_info=True
+            )
+            return ripped_titles
+        if not discarded:
+            return ripped_titles
+        for t in discarded:
+            session.add(t)
+        await session.commit()
+        for t in discarded:
+            await ws_manager.broadcast_title_update(
+                job.id, t.id, TitleState.FAILED.value, match_details=t.match_details
+            )
+        return [t for t in ripped_titles if t not in discarded]
 
     async def _resolve_multi_title_movie(
         self,
