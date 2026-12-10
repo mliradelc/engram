@@ -5084,7 +5084,11 @@ class JobManager:
             for t in ripped_titles
         ]
         return select_movie_main_feature(
-            infos, runtime, min_feature_duration=config.analyst_movie_min_duration
+            infos,
+            runtime,
+            min_feature_duration=config.analyst_movie_min_duration,
+            # SPEC-056: `is True`, not bool(): a mocked config's auto attribute is truthy.
+            prefer_runtime_cut=getattr(config, "auto_curate", False) is True,
         )
 
     @staticmethod
