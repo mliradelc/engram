@@ -30,6 +30,8 @@ export interface MatchDetails {
     conflict_reason?: string;
     /** Why a title was settled without a match, e.g. "Unselected by user". */
     reason?: string;
+    /** Why the reviewer discarded it (SPEC-054); only "copyright_loop" today. */
+    discard_reason?: string;
     auto_sorted?: string;
     /** LLM-based episode suggestion, if one has been run for this title. */
     llm_suggestion?: LLMSuggestion;

@@ -149,7 +149,13 @@ class TestProcessReturnsImmediately:
         assert done["status"] == "succeeded"
         assert done["decision_count"] == 2
         assert calls["batch"] == [
-            (job.id, [{**d, "edition": None, "conflict_resolution": None} for d in DECISIONS])
+            (
+                job.id,
+                [
+                    {**d, "edition": None, "conflict_resolution": None, "discard_reason": None}
+                    for d in DECISIONS
+                ],
+            )
         ]
         assert calls["process"] == [job.id]
 

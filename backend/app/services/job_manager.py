@@ -2593,6 +2593,7 @@ class JobManager:
         episode_code: str | None = None,
         edition: str | None = None,
         conflict_resolution: str | None = None,
+        discard_reason: str | None = None,
     ) -> None:
         """Apply a user's review decision for a title."""
         # Bind the job into the logging context: this runs straight off an API
@@ -2608,7 +2609,12 @@ class JobManager:
             # hit the retry path at all, so it must survive the bundle's grep.
             await self._prewarmer.cancel_and_wait(job_id)
             await self._finalization.apply_review(
-                job_id, title_id, episode_code, edition, conflict_resolution=conflict_resolution
+                job_id,
+                title_id,
+                episode_code,
+                edition,
+                conflict_resolution=conflict_resolution,
+                discard_reason=discard_reason,
             )
 
     async def file_movie_as_extras(self, job_id: int) -> int:

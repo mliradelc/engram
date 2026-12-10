@@ -431,7 +431,25 @@ class ConfigResponse(BaseModel):
 ConflictResolution = Literal["overwrite", "rename", "skip"]
 
 
-class ReviewRequest(BaseModel):
+# Why a reviewer discarded a title (SPEC-054). An allowlist, never free text:
+# any other string is a 422 from the Literal, and the value is recorded in the
+# title's match_details by FinalizationCoordinator._apply_decision_fields.
+DiscardReason = Literal["copyright_loop"]
+
+
+class _DiscardReasonMixin(BaseModel):
+    """A ``discard_reason`` is only meaningful on a Discard (``episode_code == "skip"``)."""
+
+    discard_reason: DiscardReason | None = None
+
+    @model_validator(mode="after")
+    def _reason_only_on_discard(self):
+        if self.discard_reason is not None and self.episode_code != "skip":
+            raise ValueError('discard_reason is only valid with episode_code "skip"')
+        return self
+
+
+class ReviewRequest(_DiscardReasonMixin):
     """Request model for submitting a review decision."""
 
     title_id: int
@@ -440,8 +458,8 @@ class ReviewRequest(BaseModel):
     conflict_resolution: ConflictResolution | None = None
 
 
-class ReviewDecision(BaseModel):
-    """A single title's review decision within a batch."""
+class ReviewDecision(_DiscardReasonMixin):
+    """A single title's review decision within a batch (and ``/process``)."""
 
     title_id: int
     episode_code: str | None = None  # e.g., "S01E01", "extra", "skip"
@@ -1810,6 +1828,7 @@ async def submit_review(
             episode_code=review.episode_code,
             edition=review.edition,
             conflict_resolution=review.conflict_resolution,
+            discard_reason=review.discard_reason,
         )
     except ValueError as e:
         # e.g. an unknown title_id — a client error, not a server fault.

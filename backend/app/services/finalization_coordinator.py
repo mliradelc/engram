@@ -556,6 +556,35 @@ def _has_file_exists(existing: str | None) -> bool:
 UNSELECTED_BY_USER_REASON = "Unselected by user"
 
 
+# Why a reviewer discarded a title (SPEC-054). The route's ``DiscardReason``
+# Literal is the allowlist; this is the stored key and the one value it admits.
+DISCARD_REASON_KEY = "discard_reason"
+COPYRIGHT_LOOP_REASON = "copyright_loop"
+
+
+def _discard_reason(match_details: str | None) -> str | None:
+    """The reviewer's recorded discard reason, or None."""
+    if not match_details:
+        return None
+    try:
+        parsed = json.loads(match_details)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    reason = parsed.get(DISCARD_REASON_KEY)
+    return reason if isinstance(reason, str) else None
+
+
+def _without_discard_reason(match_details: str | None) -> str | None:
+    """Drop a stale discard reason once the title is decided some other way."""
+    if _discard_reason(match_details) is None:
+        return match_details
+    parsed = json.loads(match_details)
+    parsed.pop(DISCARD_REASON_KEY, None)
+    return json.dumps(parsed) if parsed else None
+
+
 def _is_unselected_by_cleanup(title: DiscTitle) -> bool:
     """True for a movie title whose file was deleted when another was selected."""
     if title.state != TitleState.FAILED or not title.match_details:
@@ -1873,6 +1902,7 @@ class FinalizationCoordinator:
         episode_code: str | None = None,
         edition: str | None = None,
         conflict_resolution: str | None = None,
+        discard_reason: str | None = None,
     ) -> None:
         """Apply a user's review decision for a title.
 
@@ -1880,6 +1910,8 @@ class FinalizationCoordinator:
         FILE_EXISTS conflict and is recorded on the title. A movie falls back to
         the configured default when absent; a TV track honors only an explicit
         choice, and its "skip" is a Discard (see ``_apply_decision_fields``).
+        ``discard_reason`` rides only on a Discard and is recorded in the title's
+        match_details (SPEC-054); the route validates both.
         """
         from datetime import UTC, datetime
 
@@ -1910,6 +1942,7 @@ class FinalizationCoordinator:
                 edition,
                 conflict_resolution,
                 is_tv=job.content_type != ContentType.MOVIE,
+                discard_reason=discard_reason,
             )
             session.add(title)
             await session.commit()
@@ -1986,6 +2019,24 @@ class FinalizationCoordinator:
                                 t for t in others if t.is_extra and t.state == TitleState.REVIEW
                             ]
                             unselected_titles = [t for t in others if t not in kept_extras]
+                        else:
+                            # Answering a library conflict keeps the other rips (see
+                            # above), and the organizer's folder scan then files them
+                            # as Extras. A title the reviewer discarded as a copyright
+                            # loop must never become an extra (SPEC-054), so its rip
+                            # is removed like an unselected cut. Plain Discard is
+                            # left exactly as it was.
+                            loop_statement = select(DiscTitle).where(
+                                DiscTitle.job_id == job_id,
+                                DiscTitle.id != title_id,
+                                DiscTitle.output_filename.isnot(None),
+                                DiscTitle.matched_episode == "skip",
+                            )
+                            unselected_titles = [
+                                t
+                                for t in (await session.execute(loop_statement)).scalars().all()
+                                if _discard_reason(t.match_details) == COPYRIGHT_LOOP_REASON
+                            ]
 
                         # A manual import's files are the user's originals, not
                         # regenerable rips: an unselected cut stays where it is.
@@ -1998,9 +2049,13 @@ class FinalizationCoordinator:
                                     logger.info(f"Deleted unselected file: {p}")
 
                                 unselected.state = TitleState.FAILED
-                                unselected.match_details = json.dumps(
-                                    {"reason": UNSELECTED_BY_USER_REASON}
-                                )
+                                # The reviewer's discard reason (SPEC-054) outlives
+                                # the cleanup; everything else is replaced as before.
+                                _cleanup_details: dict = {"reason": UNSELECTED_BY_USER_REASON}
+                                _reason = _discard_reason(unselected.match_details)
+                                if _reason is not None:
+                                    _cleanup_details[DISCARD_REASON_KEY] = _reason
+                                unselected.match_details = json.dumps(_cleanup_details)
                                 session.add(unselected)
                             except Exception as e:
                                 logger.warning(
@@ -2343,6 +2398,7 @@ class FinalizationCoordinator:
         conflict_resolution: str | None = None,
         *,
         is_tv: bool = False,
+        discard_reason: str | None = None,
     ) -> None:
         """Apply a single review decision to a title's fields (no commit).
 
@@ -2395,6 +2451,17 @@ class FinalizationCoordinator:
         # Discard: mark title as failed for both movie and TV.
         if episode_code == "skip":
             title.state = TitleState.FAILED
+
+        # Why it was discarded (SPEC-054), merged into match_details so the score
+        # breakdown survives; null or unparseable details become just the reason.
+        # Any other decision that names a code drops a stale reason, so a title
+        # re-decided as an episode, extra or plain Discard never reads as a loop.
+        if episode_code == "skip" and discard_reason is not None:
+            title.match_details = _merge_match_details(
+                title.match_details, {DISCARD_REASON_KEY: discard_reason}
+            )
+        elif episode_code:
+            title.match_details = _without_discard_reason(title.match_details)
 
     async def _finalize_tv_if_resolved(self, session, job) -> None:
         """Organize a TV job's resolved titles in one pass once none are unresolved.
@@ -2711,6 +2778,7 @@ class FinalizationCoordinator:
                         decision.get("edition"),
                         decision.get("conflict_resolution"),
                         is_tv=True,
+                        discard_reason=decision.get("discard_reason"),
                     )
                     session.add(title)
                 await session.commit()
@@ -2743,6 +2811,7 @@ class FinalizationCoordinator:
                 episode_code=decision.get("episode_code"),
                 edition=decision.get("edition"),
                 conflict_resolution=decision.get("conflict_resolution"),
+                discard_reason=decision.get("discard_reason"),
             )
 
     async def process_matched_titles(self, job_id: int) -> dict:
