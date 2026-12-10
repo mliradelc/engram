@@ -12,6 +12,8 @@ def _setup(tmp_path, monkeypatch):
     src.write_bytes(b"raw" * 100)
     monkeypatch.setenv(lp.ENV_MOVIES, str(jelly))
     monkeypatch.delenv(lp.ENV_TV, raising=False)
+    # Each test starts with no "published by this run" folders.
+    getattr(lp, "_fresh_movie_folders", set()).clear()
     return staging_lib, jelly, src
 
 
@@ -137,3 +139,51 @@ def test_new_episode_of_existing_show_is_published(tmp_path, monkeypatch):
     assert dest == tv_root / show / "Season 01" / "Show - S01E02.mkv"
     assert dest.read_bytes() == enc.read_bytes()
     assert existing.read_bytes() == b"ep1"
+
+
+def test_new_movie_feature_then_extras_are_published(tmp_path, monkeypatch):
+    """Extras of a movie published by THIS run must follow the feature."""
+    staging_lib, jelly, src = _setup(tmp_path, monkeypatch)
+    _encode(tmp_path, src, "feature")
+    identity = {
+        "content_type": "movie",
+        "detected_title": "Film",
+        "tmdb_id": 42,
+        "tmdb_year": 2010,
+        "is_extra": False,
+    }
+    feature = lp.publish_after_encode(str(src), str(staging_lib), None, identity)
+    assert feature is not None
+    assert feature == jelly / "Film (2010)" / "Film (2010).mkv"
+
+    extra_src = staging_lib / "Film (2010)" / "Extras" / "Featurette.mkv"
+    extra_src.parent.mkdir(parents=True)
+    extra_src.write_bytes(b"raw" * 50)
+    enc_extra = _encode(tmp_path, extra_src, "extra")
+    extra = lp.publish_after_encode(
+        str(extra_src), str(staging_lib), None, {**identity, "is_extra": True}
+    )
+    assert extra is not None
+    assert extra == jelly / "Film (2010)" / "Extras" / "Featurette.mkv"
+    assert extra.read_bytes() == enc_extra.read_bytes()
+
+
+def test_existing_movie_extras_are_not_republished(tmp_path, monkeypatch):
+    """Extras for a movie already in the library must not be re-filed."""
+    staging_lib, jelly, _ = _setup(tmp_path, monkeypatch)
+    existing = jelly / "Film (2010) [tmdbid-42]" / "Film (2010) [tmdbid-42].mkv"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"old")
+    extra_src = staging_lib / "Film (2010) [tmdbid-42]" / "Extras" / "Featurette.mkv"
+    extra_src.parent.mkdir(parents=True)
+    extra_src.write_bytes(b"raw" * 50)
+    _encode(tmp_path, extra_src, "extra")
+    identity = {
+        "content_type": "movie",
+        "detected_title": "Film",
+        "tmdb_id": 42,
+        "tmdb_year": 2010,
+        "is_extra": True,
+    }
+    assert lp.publish_after_encode(str(extra_src), str(staging_lib), None, identity) is None
+    assert not (jelly / "Film (2010) [tmdbid-42]" / "Extras").exists()

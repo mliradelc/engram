@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 from app.services import encode_hook
@@ -28,6 +29,12 @@ logger = logging.getLogger(__name__)
 
 ENV_MOVIES = "ENGRAM_LIBRARY_PUBLISH_MOVIES"
 ENV_TV = "ENGRAM_LIBRARY_PUBLISH_TV"
+
+# Movie folders created by THIS process run. Extras published after their
+# feature must not be mistaken for a re-submission of a pre-existing title;
+# a folder created in an earlier run is not here, so a re-rip stays refused.
+_fresh_movie_folders: set[Path] = set()
+_fresh_lock = threading.Lock()
 
 
 def _env_root(name: str) -> Path | None:
@@ -89,9 +96,15 @@ def _already_in_library(publish_root: Path, identity: dict | None) -> bool:
         return False
     if not publish_root.is_dir():
         return False
-    return any(
-        entry.is_dir() and _entry_matches(entry.name, identity) for entry in publish_root.iterdir()
-    )
+    for entry in publish_root.iterdir():
+        if not entry.is_dir():
+            continue
+        with _fresh_lock:
+            if entry.resolve() in _fresh_movie_folders:
+                continue  # created by this run: its extras may follow the feature
+        if _entry_matches(entry.name, identity):
+            return True
+    return False
 
 
 def publish_after_encode(
@@ -134,6 +147,15 @@ def publish_after_encode(
             logger.error("Library publish: size mismatch copying %s, aborted", chosen.name)
             return None
         os.replace(tmp, dest)
+        if (
+            identity
+            and str(identity.get("content_type") or "").lower() != "tv"
+            and len(rel.parts) >= 2
+        ):
+            # The movie folder now exists because we just created it, so its own
+            # extras (published next) are not a re-submission.
+            with _fresh_lock:
+                _fresh_movie_folders.add((publish_root / rel.parts[0]).resolve())
         logger.info("Library publish: %s -> %s", chosen.name, dest)
         return dest
     except Exception:  # noqa: BLE001 - fail-open: the staging copy is untouched
