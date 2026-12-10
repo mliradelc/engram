@@ -628,7 +628,7 @@ def _already_done(src: Path) -> bool:
 _marker_lock = threading.RLock()
 
 # Top-level keys of the done record.  ``override`` is the only other key.
-_DONE_FIELDS = ("size", "mtime", "av1", "codec_class", "forced")
+_DONE_FIELDS = ("size", "mtime", "av1", "codec_class", "forced", "published")
 
 
 def _read_marker(src: Path) -> dict[str, Any]:
@@ -681,13 +681,45 @@ def _publish_dir():
     return Path(raw) if raw else None
 
 
-def _publish_encode(dest):
-    """Copy a finished encode into the shared publish dir; return that path.
+_HASH_CHUNK = 8 * 1024 * 1024
 
-    Best effort and fail-open: publishing is a convenience for the curator, so
-    any failure logs and returns None and the caller keeps the local path.  A
-    same-size file already present is assumed complete and is not re-copied (a
-    re-queued encode of the same title must not re-copy gigabytes).
+
+def _sha256_file(path: Path) -> str:
+    """Streamed sha256 of ``path`` (8 MiB chunks; never loads the file whole)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class PublishedEncode:
+    """A publish whose NAS copy was verified: equal size AND equal sha256."""
+
+    path: Path
+    size: int
+    sha256: str
+
+    def record(self) -> dict[str, Any]:
+        return {"path": str(self.path), "size": self.size, "sha256": self.sha256}
+
+
+def _verified_copy(local: Path, remote: Path, local_size: int, local_hash: str) -> bool:
+    """True when ``remote`` matches ``local`` byte-for-byte (size, then sha256)."""
+    if remote.stat().st_size != local_size:
+        return False
+    return _sha256_file(remote) == local_hash
+
+
+def _publish_encode(dest: Path) -> PublishedEncode | None:
+    """Copy a finished encode into the shared publish dir and VERIFY it (SPEC-052).
+
+    Returns a :class:`PublishedEncode` only when the NAS copy has the same size
+    and the same sha256 as the local encode.  Anything else (publish dir unset,
+    copy error, mismatch) returns None; the caller then keeps the local file and
+    records the local path.  A same-size file already on the NAS is NOT trusted
+    on size alone: it is hashed, and re-copied when the hash differs.
     """
     publish = _publish_dir()
     if publish is None:
@@ -695,17 +727,46 @@ def _publish_encode(dest):
     try:
         publish.mkdir(parents=True, exist_ok=True)
         target = publish / dest.name
-        if target.exists() and target.stat().st_size == dest.stat().st_size:
-            logger.info("Encoding hook: publish skipped, already present: %s", target.name)
-            return target
+        local_size = dest.stat().st_size
+        local_hash = _sha256_file(dest)
+        if target.exists() and target.stat().st_size == local_size:
+            if _verified_copy(dest, target, local_size, local_hash):
+                logger.info(
+                    "Encoding hook: publish verified, already present: %s (%d bytes, sha256 %s)",
+                    target,
+                    local_size,
+                    local_hash,
+                )
+                return PublishedEncode(target, local_size, local_hash)
+            logger.warning(
+                "Encoding hook: %s on the NAS has the right size but a different sha256; "
+                "re-copying",
+                target,
+            )
         tmp = target.with_name(target.name + ".partial")
         shutil.copyfile(dest, tmp)
         os.replace(tmp, target)
-        logger.info("Encoding hook: published %s (%d bytes)", target.name, target.stat().st_size)
-        return target
+        if not _verified_copy(dest, target, local_size, local_hash):
+            logger.error(
+                "Encoding hook: published copy %s does NOT match local encode %s "
+                "(size/sha256 differ); keeping the local file",
+                target,
+                dest,
+            )
+            return None
+        logger.info(
+            "Encoding hook: published and verified %s (%d bytes, sha256 %s)",
+            target,
+            local_size,
+            local_hash,
+        )
+        return PublishedEncode(target, local_size, local_hash)
     except (OSError, shutil.Error):
-        logger.warning(
-            "Encoding hook: could not publish %s to %s", dest.name, publish, exc_info=True
+        logger.error(
+            "Encoding hook: could not publish %s to %s; keeping the local file",
+            dest.name,
+            publish,
+            exc_info=True,
         )
         try:
             (publish / (dest.name + ".partial")).unlink(missing_ok=True)
@@ -714,14 +775,227 @@ def _publish_encode(dest):
         return None
 
 
+# ---------------------------------------------------------------------------
+# Verified local deletion (SPEC-052 requirement 3)
+# ---------------------------------------------------------------------------
+
+# The library is never Engram's to delete from, whatever the config says.
+_FORBIDDEN_DELETE_ROOTS = ("/media/tv", "/media/movies")
+
+
+def _config_paths() -> tuple[str | None, list[str]]:
+    """``(local staging root, library paths)`` from the app config.
+
+    Returns ``(None, [])`` when the config cannot be read; deletion callers
+    treat a missing staging root as "only ENGRAM_ENCODE_STAGING is allowed".
+    """
+    try:
+        from app.services.config_service import get_config_sync
+
+        cfg = get_config_sync()
+    except Exception:  # noqa: BLE001 - config unavailable means the narrowest roots
+        logger.warning("Encoding hook: could not read config for delete guards", exc_info=True)
+        return None, []
+    libs = [p for p in (cfg.library_tv_path, cfg.library_movies_path) if p]
+    return (cfg.staging_path or None), libs
+
+
+def deletion_roots(
+    staging_root: str | os.PathLike[str] | None, library_paths: Iterable[str | None]
+) -> tuple[list[Path], list[Path]]:
+    """``(allowed, forbidden)`` roots for a local deletion."""
+    allowed = [_staging_dir()]
+    if staging_root:
+        allowed.append(Path(staging_root))
+    forbidden = [Path(p) for p in _FORBIDDEN_DELETE_ROOTS]
+    forbidden += [Path(p) for p in library_paths if p]
+    return allowed, forbidden
+
+
+def guarded_unlink(path: Path, allowed: Iterable[Path], forbidden: Iterable[Path]) -> bool:
+    """Delete ``path`` only when it resolves inside ``allowed`` and outside ``forbidden``.
+
+    An out-of-domain request is a logged ERROR and deletes nothing.  Returns
+    True when the file is gone (deleted now or already absent).
+    """
+    try:
+        resolved = Path(path).resolve(strict=False)
+    except (OSError, RuntimeError):
+        logger.error("Encoding hook: refusing to delete %s: path cannot be resolved", path)
+        return False
+    if _within(resolved, forbidden) or not _within(resolved, allowed):
+        logger.error(
+            "Encoding hook: REFUSING out-of-domain deletion of %s (allowed roots: %s; "
+            "never inside: %s)",
+            resolved,
+            [str(r) for r in allowed],
+            [str(r) for r in forbidden],
+        )
+        return False
+    try:
+        resolved.unlink(missing_ok=True)
+        return True
+    except OSError:
+        logger.error("Encoding hook: could not delete %s", resolved, exc_info=True)
+        return False
+
+
+def _guarded_rmdir_if_empty(path: Path, allowed: list[Path], forbidden: list[Path]) -> None:
+    """Remove an emptied directory that is strictly inside an allowed root."""
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return
+    if any(resolved == r.resolve(strict=False) for r in allowed):
+        return  # never a root itself
+    if _within(resolved, forbidden) or not _within(resolved, allowed):
+        logger.error("Encoding hook: REFUSING out-of-domain rmdir of %s", resolved)
+        return
+    try:
+        resolved.rmdir()  # only succeeds when empty
+        logger.info("Encoding hook: removed emptied folder %s", resolved)
+    except OSError:
+        pass
+
+
+def _delete_local_encode(dest: Path, published: PublishedEncode) -> None:
+    """Delete the local encode (and its partials) after a VERIFIED publish."""
+    staging_root, libs = _config_paths()
+    allowed, forbidden = deletion_roots(staging_root, libs)
+    # transcode_file's temp is ".<stem>.partial.mkv"; the publish temp shape
+    # "<name>.partial" is swept too in case one was left beside the encode.
+    partials = [
+        dest.parent / f".{dest.stem}.partial.mkv",
+        dest.with_name(dest.name + ".partial"),
+    ]
+    if guarded_unlink(dest, allowed, forbidden):
+        logger.info(
+            "Encoding hook: deleted local encode %s (%d bytes, sha256 %s) after verified "
+            "publish to %s",
+            dest,
+            published.size,
+            published.sha256,
+            published.path,
+        )
+        for partial in partials:
+            if partial.exists():
+                guarded_unlink(partial, allowed, forbidden)
+        _guarded_rmdir_if_empty(dest.parent, allowed, forbidden)
+
+
+def published_copy_verifies(marker: dict[str, Any]) -> bool:
+    """True when the marker's ``published`` record still verifies on the NAS."""
+    record = marker.get("published")
+    if not isinstance(record, dict):
+        return False
+    try:
+        path = Path(str(record["path"]))
+        size = int(record["size"])
+        sha = str(record["sha256"])
+        return path.is_file() and _verified_copy(path, path, size, sha)
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def prune_job_staging(
+    job_dir: str | os.PathLike[str],
+    *,
+    staging_root: str | os.PathLike[str] | None,
+    skipped_files: Iterable[str | os.PathLike[str]] = (),
+    library_paths: Iterable[str | None] = (),
+) -> bool:
+    """Delete a job's local raw-rip folder only when EVERY MKV in it is accounted for.
+
+    An MKV is accounted for when (a) its marker's ``published`` record verifies
+    byte-for-byte on the NAS, or (b) it is listed in ``skipped_files`` (a
+    skipped/unselected title).  A passthrough marker (``av1`` None) has no NAS
+    copy, so it blocks, as does any unverified file; the whole folder is kept
+    and the blocking file is logged.  Returns True when the folder was pruned.
+    """
+    job_dir = Path(job_dir)
+    allowed, forbidden = deletion_roots(staging_root, library_paths)
+    if not staging_root:
+        logger.error("Encoding hook: no local staging root configured; not pruning %s", job_dir)
+        return False
+    local_root = Path(staging_root)
+    try:
+        resolved_dir = job_dir.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return False
+    if resolved_dir == local_root.resolve(strict=False) or not _within(resolved_dir, [local_root]):
+        logger.error(
+            "Encoding hook: REFUSING to prune %s: not a job folder inside the local staging "
+            "root %s",
+            resolved_dir,
+            local_root,
+        )
+        return False
+    if _within(resolved_dir, forbidden):
+        logger.error("Encoding hook: REFUSING to prune %s: inside the library", resolved_dir)
+        return False
+    if not resolved_dir.is_dir():
+        return False
+
+    skipped = set()
+    for raw in skipped_files:
+        try:
+            skipped.add(Path(raw).resolve(strict=False))
+        except (OSError, RuntimeError):
+            continue
+
+    mkvs = sorted(p for p in resolved_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".mkv")
+    for mkv in mkvs:
+        if mkv.resolve(strict=False) in skipped:
+            continue
+        marker = _read_marker(mkv)
+        if marker and marker.get("av1") is None and "size" in marker:
+            logger.info(
+                "Encoding hook: keeping %s: %s is a passthrough (no NAS copy; principal's "
+                "decision)",
+                resolved_dir,
+                mkv.name,
+            )
+            return False
+        if not published_copy_verifies(marker):
+            logger.info(
+                "Encoding hook: keeping %s: %s has no verified NAS copy", resolved_dir, mkv.name
+            )
+            return False
+
+    for mkv in mkvs:
+        size = mkv.stat().st_size
+        if not guarded_unlink(mkv, allowed, forbidden):
+            logger.error("Encoding hook: prune of %s stopped at %s", resolved_dir, mkv)
+            return False
+        marker = _marker_path(mkv)
+        if marker.exists():
+            guarded_unlink(marker, allowed, forbidden)
+        logger.info("Encoding hook: pruned local rip %s (%d bytes)", mkv, size)
+    for sub in sorted(
+        (p for p in resolved_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True
+    ):
+        _guarded_rmdir_if_empty(sub, allowed, forbidden)
+    _guarded_rmdir_if_empty(resolved_dir, allowed, forbidden)
+    return not resolved_dir.exists()
+
+
 def _write_marker(
-    src: Path, dest: Path | None, codec_class: str | None = None, *, forced: bool = False
-) -> None:
+    src: Path,
+    dest: Path | None,
+    codec_class: str | None = None,
+    *,
+    forced: bool = False,
+    published: PublishedEncode | None = None,
+) -> bool:
     """Record that ``src`` has been dealt with.  ``dest`` is None for a passthrough.
 
     Merges: a fresh ``override`` pin already in the marker is kept, so a
     successful encode does not erase the operator's choice.  A stale pin (the
     source changed since it was set) is dropped here.
+
+    ``published`` (a verified NAS copy) is recorded as ``{"path", "size",
+    "sha256"}`` so a later prune can re-verify it.  Returns True when the
+    marker was written; a caller must not delete anything on False.
     """
     try:
         with _marker_lock:
@@ -735,12 +1009,16 @@ def _write_marker(
                 data["codec_class"] = codec_class
             if forced:
                 data["forced"] = True
+            if published is not None:
+                data["published"] = published.record()
             override = _read_marker(src).get("override")
             if _override_fresh(override, st):
                 data["override"] = override
             _store_marker(src, data)
+        return True
     except OSError:
         logger.warning("Encoding hook: could not write marker for %s", src)
+        return False
 
 
 def _strip_done(src: Path) -> None:
@@ -1725,6 +2003,7 @@ def after_organize(
             return
         if _already_done(src):
             logger.info("Encoding hook: already converted, skipping %s", src.name)
+            _retry_pending_publish(src)
             return
 
         staging = _staging_dir()
@@ -1786,18 +2065,59 @@ def after_organize(
 
         dest = transcode_file(src, staging, plan, loop=loop)
         if dest is not None:
-            # Record where the curator can actually reach the encode: the
-            # local staging path is unreadable from another host, so prefer
-            # the published copy when one was made.
-            published = _publish_encode(dest)
-            _write_marker(
-                src,
-                published or dest,
-                plan.class_name if plan is not None else None,
-                forced=forced,
-            )
+            _publish_and_record(src, dest, plan.class_name if plan is not None else None, forced)
     except Exception:  # noqa: BLE001 - fail-open by design
         logger.exception("Encoding hook: unexpected error for %s", final_path)
+
+
+def _publish_and_record(
+    src: Path, dest: Path, codec_class: str | None, forced: bool
+) -> PublishedEncode | None:
+    """Publish ``dest``, record the marker, and delete the local encode if verified.
+
+    The marker points at the NAS copy only after verification; otherwise it
+    keeps the local path and nothing is deleted (the next organize pass or a
+    Retry re-attempts the publish, see :func:`_retry_pending_publish`).  The
+    marker is written BEFORE the local file is deleted, and a failed marker
+    write blocks the deletion.
+    """
+    published = _publish_encode(dest)
+    if published is None:
+        if _publish_dir() is not None:
+            logger.error(
+                "Encoding hook: %s was not verified on the NAS; local encode kept at %s",
+                src.name,
+                dest,
+            )
+        _write_marker(src, dest, codec_class, forced=forced)
+        return None
+    if not _write_marker(src, published.path, codec_class, forced=forced, published=published):
+        logger.error(
+            "Encoding hook: marker for %s not written; keeping local encode %s", src.name, dest
+        )
+        return published
+    _delete_local_encode(dest, published)
+    return published
+
+
+def _retry_pending_publish(src: Path) -> None:
+    """Re-attempt the publish of an encode whose earlier publish failed.
+
+    Only for a done marker that still points at an existing local encode inside
+    ``ENGRAM_ENCODE_STAGING`` with no verified ``published`` record, while a
+    publish dir is configured.  Never re-encodes.
+    """
+    if _publish_dir() is None:
+        return
+    data = _read_marker(src)
+    raw = data.get("av1")
+    if not raw or isinstance(data.get("published"), dict):
+        return
+    local = Path(str(raw))
+    if not local.is_file() or not _within(local.resolve(strict=False), [_staging_dir()]):
+        return
+    logger.info("Encoding hook: retrying the unverified publish of %s", local)
+    _publish_and_record(src, local, data.get("codec_class"), bool(data.get("forced")))
 
 
 # ---------------------------------------------------------------------------

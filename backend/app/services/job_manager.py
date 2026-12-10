@@ -11,6 +11,9 @@ Coordinates between the Sentinel, and the extracted coordinators:
 import asyncio
 import json
 import logging
+import math
+import os
+import shutil
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -97,6 +100,109 @@ _DISC_HASH_RETRY_DELAY = 0.5  # seconds between attempts
 DRAIN_TASKS_TIMEOUT_SECONDS = 10.0
 
 logger = logging.getLogger(__name__)
+
+# --- Local staging capacity gate (SPEC-052) --------------------------------
+# A rip that runs the staging filesystem dry fails deep inside MakeMKV with an
+# opaque "Operation result is incorrect" and loses the title. Every rip entry
+# point (fresh rip, backup-then-rip, re-rip) checks free space on the job's
+# LOCAL staging filesystem first and refuses loudly before makemkvcon starts.
+GIB = 1024**3
+DEFAULT_MIN_RIP_FREE_BYTES = 8 * GIB
+RIP_HEADROOM_RATIO = 1.10
+RIP_HEADROOM_BYTES = GIB
+MIN_RIP_FREE_ENV = "ENGRAM_MIN_RIP_FREE_BYTES"
+
+
+def min_rip_free_bytes() -> int:
+    """The free-space floor every rip must clear (``ENGRAM_MIN_RIP_FREE_BYTES``).
+
+    An unparseable or negative value keeps the default rather than disabling
+    the gate: a typo must never turn into "write anyway".
+    """
+    raw = os.environ.get(MIN_RIP_FREE_ENV, "").strip()
+    if not raw:
+        return DEFAULT_MIN_RIP_FREE_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            f"{MIN_RIP_FREE_ENV}={sanitize_log_value(raw)} is not an integer; "
+            f"using the default {DEFAULT_MIN_RIP_FREE_BYTES} bytes"
+        )
+        return DEFAULT_MIN_RIP_FREE_BYTES
+    if value < 0:
+        logger.warning(f"{MIN_RIP_FREE_ENV} is negative; using the default")
+        return DEFAULT_MIN_RIP_FREE_BYTES
+    return value
+
+
+def required_rip_bytes(total_job_bytes: int) -> int:
+    """Free bytes a rip of ``total_job_bytes`` needs: 110% + 1 GiB, never below the floor."""
+    floor = min_rip_free_bytes()
+    if total_job_bytes <= 0:
+        return floor
+    return max(floor, math.ceil(total_job_bytes * RIP_HEADROOM_RATIO) + RIP_HEADROOM_BYTES)
+
+
+def _staging_free_bytes(staging_path: Path) -> int:
+    """Free bytes on the filesystem that will hold ``staging_path``.
+
+    The job folder is usually created by the rip itself, so the nearest
+    existing ancestor is measured. Raises ``OSError`` when nothing can be
+    measured, which the gate treats as a refusal.
+    """
+    probe = staging_path
+    while not probe.exists():
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+    return shutil.disk_usage(probe).free
+
+
+def rip_capacity_refusal(staging_path: str | None, total_job_bytes: int) -> str | None:
+    """Why a rip into ``staging_path`` must not start, or None when it may.
+
+    Blocking (``disk_usage`` on a slow mount can stall); call it off the loop.
+    """
+    if not staging_path:
+        return "Refusing to rip: the job has no local staging path to check free space on."
+    if total_job_bytes <= 0:
+        logger.warning(
+            f"Rip capacity gate: title sizes are unknown for {sanitize_log_value(staging_path)}; "
+            f"enforcing only the {min_rip_free_bytes()}-byte floor"
+        )
+    required = required_rip_bytes(total_job_bytes)
+    try:
+        free = _staging_free_bytes(Path(staging_path))
+    except OSError as e:
+        return (
+            f"Refusing to rip: could not measure free space on the staging path "
+            f"{staging_path} ({e}); {required} bytes are required."
+        )
+    if free < required:
+        return (
+            f"Refusing to rip: not enough free space on the local staging path {staging_path}. "
+            f"Required {required} bytes ({required / GIB:.1f} GiB, for {total_job_bytes} bytes "
+            f"of selected titles), free {free} bytes ({free / GIB:.1f} GiB). "
+            f"Free space on the staging disk and start the rip again."
+        )
+    logger.info(
+        f"Rip capacity gate passed for {sanitize_log_value(staging_path)}: "
+        f"required {required} bytes, free {free} bytes"
+    )
+    return None
+
+
+def selected_rip_bytes(titles) -> int:
+    """Bytes the titles that will actually be ripped add up to.
+
+    Mirrors ``_run_ripping``'s selection: the selected titles when any is
+    selected, otherwise every title.
+    """
+    titles = list(titles)
+    chosen = [t for t in titles if t.is_selected] if any(t.is_selected for t in titles) else titles
+    return sum(t.file_size_bytes or 0 for t in chosen)
+
 
 # match_details keys that describe a PRIOR match attempt's review reason. A fresh
 # user assignment supersedes them, so they must be dropped on reassignment (else a
@@ -3122,6 +3228,16 @@ class JobManager:
                 logger.error(f"Job {sanitize_log_value(job_id)}: cannot re-rip: {e}")
                 return
 
+            # SPEC-052: same capacity gate as a fresh rip (same helper), before
+            # the state transition and before any stale file is touched. Fails
+            # on this session, exactly as _fail_job would on its own.
+            rerip_bytes = sum(t.file_size_bytes or 0 for t in titles)
+            refusal = await asyncio.to_thread(rip_capacity_refusal, job.staging_path, rerip_bytes)
+            if refusal is not None:
+                logger.error(f"Job {sanitize_log_value(job_id)}: re-rip refused: {refusal}")
+                await state_machine.transition_to_failed(job, session, error_message=refusal)
+                return
+
             # Un-hide a cleared job that is being actively re-processed.
             if job.cleared_at is not None:
                 job.cleared_at = None
@@ -3277,6 +3393,15 @@ class JobManager:
                 raise ValueError("Job is not awaiting re-rip review")
             drive_id = job.drive_id
             job_hash = job.content_hash
+            staging_path = job.staging_path
+            rerip_bytes = title.file_size_bytes or 0
+
+        # SPEC-052: refuse the request before touching the drive. rerip_titles
+        # re-checks (and fails the job) in case space vanished in between.
+        refusal = await asyncio.to_thread(rip_capacity_refusal, staging_path, rerip_bytes)
+        if refusal is not None:
+            logger.error(f"Job {sanitize_log_value(job_id)}: manual re-rip refused: {refusal}")
+            raise ValueError(refusal)
 
         current_hash = await self._compute_disc_hash(drive_id)
         if not current_hash:
@@ -3317,6 +3442,24 @@ class JobManager:
         spawner wrapped it in ``with_job_log_context``.
         """
         with job_log_context(job_id):
+            # SPEC-052: the backup only defers the rip, it does not avoid it.
+            # A job that cannot rip into local staging must not start a
+            # multi-GB copy first; the rip after the copy is gated again in
+            # _run_ripping.
+            async with async_session() as session:
+                job = await session.get(DiscJob, job_id)
+                if not job:
+                    return
+                staging_path = job.staging_path
+                titles = (
+                    (await session.execute(select(DiscTitle).where(DiscTitle.job_id == job_id)))
+                    .scalars()
+                    .all()
+                )
+                rip_bytes = selected_rip_bytes(titles)
+            if not await self._rip_capacity_ok(job_id, staging_path, rip_bytes):
+                return
+
             try:
                 outcome = await self._copy_disc_to_backup(job_id)
             except Exception as e:
@@ -3854,11 +3997,21 @@ class JobManager:
                         await cleanup_session.commit()
 
                 sorted_titles = sorted(titles_to_rip, key=lambda t: t.title_index)
+                # What the gate measures is what MakeMKV will write: the titles
+                # actually being ripped (after the movie auto-select above), not
+                # total_job_bytes, which was summed before that selection.
+                rip_bytes = sum(t.file_size_bytes or 0 for t in titles_to_rip)
 
                 for t in disc_titles:
                     session.expunge(t)
 
             # Setup session released — the long rip runs with no DB connection held.
+
+            # SPEC-052 capacity gate: refuse before any makemkvcon process is
+            # spawned. Every rip (fresh, resumed from review, after a backup)
+            # passes through here.
+            if not await self._rip_capacity_ok(job_id, staging_path, rip_bytes):
+                return
 
             await ws_manager.broadcast_job_update(
                 job_id, JobState.RIPPING.value, current_title=1, total_titles=title_count
@@ -4478,6 +4631,23 @@ class JobManager:
             f"(selected title(s): {indices}): {describe_staging_contents(output_dir)}. "
             f"{RIP_LOG_HINT}"
         )
+
+    async def _rip_capacity_ok(
+        self, job_id: int, staging_path: str | None, total_job_bytes: int, *, fail: bool = True
+    ) -> bool:
+        """The one capacity gate every rip entry point shares (SPEC-052).
+
+        Returns True when the rip may start. Otherwise logs an ERROR and, with
+        ``fail`` (the default), fails the job through :meth:`_fail_job` with the
+        human-readable refusal, before any makemkvcon process exists.
+        """
+        refusal = await asyncio.to_thread(rip_capacity_refusal, staging_path, total_job_bytes)
+        if refusal is None:
+            return True
+        logger.error(f"Job {sanitize_log_value(job_id)}: {refusal}")
+        if fail:
+            await self._fail_job(job_id, refusal)
+        return False
 
     async def _fail_job(self, job_id: int, error_message: str | None) -> None:
         """Fail a job on its own short-lived session.
