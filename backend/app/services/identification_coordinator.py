@@ -2402,29 +2402,57 @@ class IdentificationCoordinator:
             and ai_is_configured(config.ai_provider, config.ai_api_key)
         ):
             try:
-                from app.core.ai_identifier import identify_from_label
+                from app.core.ai_identifier import (
+                    identify_from_disc_evidence,
+                    identify_from_label,
+                )
 
                 logger.info(
                     f"Job {job_id}: TMDB lookup failed, trying AI identification "
                     f"for '{job.volume_label}'"
                 )
-                ai_result = await identify_from_label(
-                    job.volume_label,
+                _ai_model = getattr(config, "ai_model", "") or None
+                _ai_base = resolve_ai_base_url(
                     config.ai_provider,
-                    config.ai_api_key,
-                    getattr(config, "ai_model", "") or None,
-                    base_url=resolve_ai_base_url(
-                        config.ai_provider,
-                        getattr(config, "ai_local_base_url", "") or "",
-                        getattr(config, "ai_custom_base_url", "") or "",
-                    ),
+                    getattr(config, "ai_local_base_url", "") or "",
+                    getattr(config, "ai_custom_base_url", "") or "",
                 )
+                # Content-aware first (SPEC-056); the label-only prompt stays the
+                # fallback. An evidence error is a no-answer, never a failed job (R-1).
+                try:
+                    ai_result = await identify_from_disc_evidence(
+                        job.volume_label,
+                        disc_name_title or "",
+                        titles,
+                        config.ai_provider,
+                        config.ai_api_key,
+                        _ai_model,
+                        base_url=_ai_base,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Job {job_id}: content-aware AI identification failed: {e}",
+                        exc_info=True,
+                    )
+                    ai_result = None
+                if ai_result is None:
+                    ai_result = await identify_from_label(
+                        job.volume_label,
+                        config.ai_provider,
+                        config.ai_api_key,
+                        _ai_model,
+                        base_url=_ai_base,
+                    )
                 if ai_result and ai_result.get("title"):
                     ai_identified_name = ai_result["title"]
                     logger.info(f"Job {job_id}: AI identified as '{ai_identified_name}'")
                     # Re-query TMDB with the AI-corrected name
                     ai_tmdb_signal = await _try_tmdb(
-                        ai_identified_name, "TMDB re-query after AI failed"
+                        ai_identified_name,
+                        "TMDB re-query after AI failed",
+                        prefer_content_type=(
+                            ContentType.TV if ai_result.get("type") == "tv" else None
+                        ),
                     )
                     if ai_tmdb_signal:
                         tmdb_signal = ai_tmdb_signal
