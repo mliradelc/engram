@@ -183,8 +183,40 @@ one playlist, and a stem join takes precedence over a clip join.
 not `DiscPlaylist`; foreign keys are not enforced and SQLite can reuse a job id, so a later job could
 inherit stale rows. Add `DiscPlaylist` to that route's deletions in Stage 4.
 
+**C15 — `00000` is not a stub (found on the real EYES_WIDE_SHUT disc).** The source plan (and Stage 1)
+skip `.mpls` `00000` as "the first-play stub", but on this disc `00000` is the 9541-second feature with
+38 chapters and MakeMKV reports `t00  src=00000.mpls`. **Remove the id-based skip entirely**: keep every
+playlist that parses, and let the duration floor (`min_seconds`, 300 s) decide what counts as content at
+the consumer. A genuine logo/warning stub parses as a few seconds and is filtered there; skipping by id
+makes the film itself invisible and would make a disc whose only content is `00000` read as "no
+structure". Update the Stage-1 test that asserts the skip.
+
+**Real-disc gate evidence (P1-5, 2026-12-11, disc in drive, container stopped).** Read-only
+`makemkvcon info` + the Stage-1 reader on the same disc:
+
+```
+t00 2:39:01 38ch 00000.mpls   -> playlist 00000  9541 s
+t01 0:05:30 33ch 00031.mpls   -> playlist 00031   330 s
+t02 0:43:08  3ch 00039.mpls   -> playlist 00039  2588 s (play-all, 3 clips)
+t03 0:35:19  3ch 00040.mpls   -> playlist 00040  2119 s (play-all, 3 clips)
+t04 0:13:59      00051.m2ts   -> playlist 00034   839 s (single clip 00051)
+t05 0:13:24      00052.m2ts   -> playlist 00035   804 s
+t06 0:15:44      00053.m2ts   -> playlist 00036   944 s
+t07 0:20:19      00054.m2ts   -> playlist 00037  1219 s
+t08 0:04:03      00055.m2ts   -> playlist 00038   243 s
+t09 0:08:43      00056.m2ts   -> playlist 00041   523 s
+t10 0:18:29      00057.m2ts   -> playlist 00042  1109 s
+t11 0:08:07      00058.m2ts   -> playlist 00043   487 s
+```
+
+Every duration agrees to the second, the four `.mpls` titles join by stem, and the `.m2ts` titles join
+only through their clip — `00051.m2ts` belongs to playlist `00034`, **not** to the 2588 s play-all that
+also contains clip `00051`. That is why the clip fallback must require an exact clip set (C13). It also
+confirms the C1 offsets: a one-byte error would have produced durations nowhere near these.
+
 **If you find any other claim in this spec or in the source plan that the code contradicts, correct it,
 say so explicitly in your report, and continue — do not silently work around it.**
+
 
 
 ---
