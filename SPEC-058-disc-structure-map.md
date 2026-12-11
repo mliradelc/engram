@@ -506,26 +506,33 @@ function beside `disc_structure_service`.
 
 **Out of scope:** OCR, libbluray, mpv, BD-J execution, and any decision about what a menu label means.
 
-**Measured on a real disc (EYES_WIDE_SHUT, 2026-12-11, read from the drive with the container stopped).**
-Two selections were measured, and the first one was wrong:
+**Measured on real discs (2026-12-11, read from the drive with the container stopped).**
+Two discs measured, and the first rule tried was wrong:
 
-| Selection | Clips | Size |
-|---|---|---|
-| navigation set (`index.bdmv`, `MovieObject.bdmv`, `PLAYLIST/`, `CLIPINF/`) | 64 files | **259 KiB** |
-| every playlist ≤ 600 s (naive rule) | 17 clips | 1,362 MiB |
-| short playlists **no ripped title claims and not fragments** (the rule above) | 13 clips | **193 MiB** |
-| the whole disc's `STREAM/` — what a full backup carries | — | 35,730 MiB |
+| Disc | Playlists | Fragments | Navigation set | Menu clips (naive ≤600 s) | Menu clips (unclaimed short) | Whole `STREAM/` |
+|---|---|---|---|---|---|---|
+| EYES_WIDE_SHUT (HDMV) | 26 | 8 | 259 KiB | 1,362 MiB (17 clips) | **193 MiB** (13 clips) | 35,730 MiB |
+| THE MATRIX RESURRECTIONS (BD-J) | 65 | 26 | 7.4 MiB (JAR 3.3, AUXDATA 3.8) | 8,120 MiB (48 clips) | **269 MiB** (16 clips) | 43,920 MiB |
 
-The naive "short playlist" rule swept in the bonus featurettes that are also short (the 402 MiB clip
-was one), quadrupling the copy for material the rip already has. The rule must therefore exclude any
-playlist with a `mapped_title_index` and any with `redundant_of` set. On this disc the selected clips
-are exactly the menu loops, warnings and studio logos, 0.1–46 MiB each. This is an HDMV-menu disc: no
-`JAR/`, `AUXDATA/` or `META/` directories exist, so a BD-J disc is still unmeasured — expect its JAR
-share to be a few MB.
+The naive "short playlist" rule swept in the bonus featurettes that are also short (a 402 MiB clip on
+the first disc, 8.1 GiB — a fifth of the disc — on the second), for material the rip already has. The
+rule must exclude any playlist with a `mapped_title_index` or a `redundant_of`; it then selects only
+the menu loops, warnings and studio logos: **193 MiB and 269 MiB against 34.9 GiB and 42.9 GiB of
+stream — 0.5–0.6 % of the disc.**
 
-Consequence for the defaults: `menu_capture_budget_mb = 2048` is a ceiling that never binds on a disc
-like this one (193 MiB + 2× headroom still fits), so keep it; `menu_clip_max_seconds = 600` is fine but
-the title/fragment exclusion is what actually keeps the copy small.
+The BD-J disc also answers the question the HDMV disc could not: its `JAR/` is only **3.3 MiB** (8
+files) and `AUXDATA/` 3.8 MiB, so the Java menus cost a few megabytes, not a second copy of the disc.
+No `META/` on either beyond 39 KiB.
+
+Consequence for the defaults: `menu_capture_budget_mb = 2048` is a ceiling that never binds
+(193–276 MiB measured), so keep it; `menu_clip_max_seconds = 600` is fine, but the title/fragment
+exclusion is what actually keeps the copy small.
+
+**Mapping quality on the same two discs** — job 50: 12/12 titles mapped, every duration exact. Job 46:
+30/31 mapped, 30 exact. The one gap is a 240 s title whose two candidate playlists both last 240 s; one
+of them (`00140`) is the same clip played four times, i.e. a menu loop. The one-to-one rule left it
+unmapped rather than guess, and the 300 s floor of `coverage_gaps` keeps a 240 s loop out of the lost-title
+alarm — both correct, and both worth a regression test.
 
 ---
 
