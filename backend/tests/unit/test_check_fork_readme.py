@@ -99,6 +99,23 @@ def test_docs_only_passes(frg):
     assert decision.ok is True
 
 
+def test_env_scan_skips_fork_only_and_exempt_paths(frg):
+    """Only upstream-owned, non-exempt files are scanned for new env vars.
+
+    Scanning a fork-only file would turn its own string literals (test fixtures,
+    docstrings, the gate's own example names) into phantom "new features" — the
+    path rule already covers that file.
+    """
+    changed = [
+        "backend/tests/unit/test_encode_hook_env.py",
+        "backend/scripts/check_fork_readme.py",
+        "backend/app/services/encode_hook.py",
+        "backend/app/matcher/asr_provider.py",
+    ]
+
+    assert frg.env_scan_paths(changed, _UPSTREAM_FILES) == ["backend/app/matcher/asr_provider.py"]
+
+
 def test_fork_only_path_without_readme_fails(frg):
     decision = _decide(frg, changed=["backend/app/services/encode_hook.py"])
 
@@ -230,6 +247,23 @@ def test_real_repo_docs_only_commit_passes(frg):
     assert upstream_files, "upstream tree came back empty"
     assert isinstance(decision.ok, bool)
     assert all(not frg.is_exempt(path) for path in decision.fork_paths)
+
+
+def test_real_collect_ignores_env_literals_in_fork_only_files(frg):
+    """Regression: this PR's own test file names ENGRAM_* fixtures.
+
+    With the whole diff scanned, those literals read as new fork env vars and the
+    gate failed its own pull request. ``collect`` must scope the env scan to files
+    the upstream branch also has.
+    """
+    changed, upstream_files, added_lines, upstream_envs = frg.collect(
+        base="origin/main", head="HEAD", upstream="origin/upstream", repo=str(_REPO_ROOT)
+    )
+
+    assert "backend/tests/unit/test_check_fork_readme.py" in changed
+    assert "backend/app/matcher/asr_provider.py" in upstream_files
+    assert upstream_envs, "upstream env baseline came back empty"
+    assert not [line for line in added_lines if "ENGRAM_ASR_REMOTE_URL" in line]
 
 
 def test_repository_has_the_readme_section_the_gate_points_at():

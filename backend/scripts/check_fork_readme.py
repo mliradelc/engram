@@ -17,7 +17,9 @@ path list that rots as the fork grows:
   ``upstream`` branch never mentions. The env-var surface is how nearly every
   fork feature reaches the operator, so this catches divergences made *inside*
   an upstream file (a new branch in ``asr_provider.py``), which the path rule
-  cannot see.
+  cannot see. Only paths the upstream branch also has are scanned: a name that
+  appears in a fork-only file is already covered by the path rule, and scanning it
+  would flag a string literal in a test or a docstring as a new feature.
 
 Either trigger requires ``README.md`` in the same diff. The exact-string escape
 hatch for genuinely internal work is a line in the PR body starting
@@ -135,6 +137,16 @@ def fork_only_paths(changed: list[str], upstream_files: set[str]) -> list[str]:
     return sorted(path for path in changed if not is_exempt(path) and path not in upstream_files)
 
 
+def env_scan_paths(changed: list[str], upstream_files: set[str]) -> list[str]:
+    """Changed paths worth scanning for new env vars.
+
+    Only files the upstream branch also has: a fork-only file is already caught by
+    the path rule, and scanning it turns string literals in tests and docstrings
+    into phantom "new features".
+    """
+    return sorted(path for path in changed if not is_exempt(path) and path in upstream_files)
+
+
 def new_env_vars(added_lines: list[str], upstream_env_names: set[str]) -> list[str]:
     """``ENGRAM_*`` names introduced by ``added_lines`` that upstream never mentions."""
     found: set[str] = set()
@@ -211,12 +223,15 @@ def collect(
         if line
     ]
     upstream_files = set(_git("ls-tree", "-r", "--name-only", upstream, cwd=repo).splitlines())
-    diff = _git("diff", "-U0", f"{base}...{head}", cwd=repo)
-    added_lines = [
-        line[1:]
-        for line in diff.splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
+    added_lines: list[str] = []
+    scope = env_scan_paths(changed, upstream_files)
+    if scope:
+        diff = _git("diff", "-U0", f"{base}...{head}", "--", *scope, cwd=repo)
+        added_lines = [
+            line[1:]
+            for line in diff.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        ]
     upstream_env_names = set(
         _ENV_VAR_RE.findall(_git("grep", "-h", "-E", "ENGRAM_[A-Z0-9_]+", upstream, cwd=repo))
     )
