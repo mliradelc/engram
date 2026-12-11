@@ -41,8 +41,8 @@ Engram acting at one of these eight points is a temporary arrangement, not the d
 | 4 | title-worth analysis | heuristics + catalogue, not menu reading: `trash_classifier` (copyright loop ≤ 15 min with 0 audio; trailer ≤ 4 min and two agreeing signals), `auto_curate` feature pick (cut nearest TMDB runtime), LLM trailer verdict over the transcript, pre-rip SKIP of loops and catalogue trailers, extras that follow their feature on publish | **W9** — no disc menu/structure parser exists (BD-J/DVD navigation). Confirm whether "menu analysis" means reading the disc's menus or the current catalogue+transcript analysis is what he intends |
 | 5 | review with timeout, deep-ID on low confidence | `auto_curate_review_timeout_minutes` (default 180) auto-resolves a held movie using the machine's already-selected feature | **W8** — deep-ID is not in Engram at all (`grep deep_id backend/app` is empty); it is a curator capability. Port it or retire it deliberately |
 | 6 | encode per classifier | `codec_classifier` + post-organize encode hook, hardware AV1 on Intel | none |
-| 7 | Spanish rule | **not in Engram.** ASR/Whisper exists for matching and trailer verdicts (`matcher/asr_*`, `transcription_prewarm`), and there is no subtitle generation or translation path. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, `es-419` sidecar, ASR transcript when no subtitle exists) | **W3** — the biggest transfer: pick on-disc es → else translate (English first) → else transcribe the audio → write the `es-419` sidecar, all inside Engram |
-| 8 | publish to the library | `library_publisher`: marker-gated, `.partial` + size check + atomic replace, no overwrite, no re-filing, nothing deleted, behind `auto_curate` + `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV` | none in mechanism — only the cutover gates below |
+| 7 | target-language rule (Spanish for this install) | **not in Engram.** ASR/Whisper exists for matching and trailer verdicts (`matcher/asr_*`, `transcription_prewarm`), and there is no subtitle generation or translation path. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, `es-419` sidecar, ASR transcript when no subtitle exists) | **W3 (#18)** — the biggest transfer: on-disc target language → else translate (English first) → else transcribe the audio → sidecar, all inside Engram. **Configurable target language, not a Spanish branch in the code** |
+| 8 | publish to the library | `library_publisher`: marker-gated, `.partial` + size check + atomic replace, no overwrite, no re-filing, nothing deleted, behind `auto_curate` + `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV` | mechanism is sound; the *destination and the follow-up* need Jellyfin configuration (**W10 / #25**): server URL, API key, and the movies/series library paths |
 
 Read the table as the honest state: steps 1, 2, 3a, 6 and 8 work; step 4 is covered by analysis
 rather than menu reading; step 5 is half there; step 3b and step 7 are not there at all.
@@ -199,16 +199,39 @@ Both operational skills and the recorded boundary law are updated in the same st
 |---|---|---|---|
 | W1 | publish hardening: collision proof, interrupted-copy proof, permission probe | real disc + injected collision | — |
 | W2 | ledger: one row per published file, written by Engram | ledger vs library diff | #21 |
-| W3 | Spanish rule: on-disc es → translate (English first) → transcribe the audio → `es-419` sidecar | disc with es track, disc with English only, disc with no usable subtitle | #18 |
-| W4 | supersede / upgrade rule | deliberately inferior re-rip | #22 |
-| W5 | TV `featurettes/` naming | TV disc with extras | #23 |
+| W3 | target-language rule (configurable; `es-419` on this install): on-disc target → translate (English first) → transcribe the audio → sidecar | disc with the target track, disc with English only, disc with no usable subtitle, and the same build switched to another language | #18 |
+| W4 | supersede / upgrade rule — needs the Jellyfin item, not just the file | deliberately inferior re-rip | #22 |
+| W5 | TV `featurettes/` naming + targeted refresh | TV disc with extras | #23 |
 | W6 | curator read-only switch + decommission runbook | phase 2 audit, then phase 4 | — |
 | W7 | reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord | a disc that only fits after the prune; a disc that fits after nothing | #19 |
 | W8 | deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately | a deliberately mislabelled disc | #20 |
 | W9 | title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference | one movie disc and one TV disc with extras | in progress elsewhere |
+| W10 | Jellyfin integration: server URL, API key, movies/series library paths, item lookup, targeted refresh, Overview write, delete-on-order | connect + lookup + refresh against the real server | #25 |
 
 Each item is its own PR with tests, stacked on this branch until it merges to `main`. The items with
 an issue number are filed on the fork repo as `enhancement` issues; they are converted into features
 when picked up, so the issue is the intake and this table is the plan. W1 and W6 stay here as
 verification and decommission work rather than feature requests, and W9 (pipeline step 4) is already
 being built in a separate session.
+
+## Configuration surface (nothing hardcoded, per principal 2026-12-11)
+
+The pipeline must be portable to another installation, so every value that is specific to this
+household is a setting:
+
+| Setting | Used by | Default |
+|---|---|---|
+| `target_subtitle_language` | W3 | `es-419` here, empty disables the rule |
+| `target_subtitle_variants` | W3 | `es`, `es-ES`, `es-419`, `spa` |
+| `subtitle_translation_source_preference` | W3 | `en`, then any |
+| `subtitle_style_guidance` | W3 | Latin-American Spanish style, as data |
+| `jellyfin_url`, `jellyfin_api_key` | W10, W4, W5 | unset; key stored as a secret like `tmdb_api_key` |
+| `jellyfin_movies_library_path`, `jellyfin_tv_library_path` | W10, W4, W5 | unset; supersede the `ENGRAM_LIBRARY_PUBLISH_*` env vars as the source of truth |
+| `jellyfin_movies_library_id`, `jellyfin_tv_library_id` | W10 | blank; resolved from the path |
+| `jellyfin_scan_after_publish` | W10 | `true` |
+| `supersede_policy`, `supersede_require_explicit_order` | W4 | ordered rule, explicit order required |
+| `featurettes_naming`, `write_featurette_overviews` | W5 | `featurettes/` form, Overviews off |
+
+The test for "configurable" is not that the field exists: it is that changing it changes behaviour on
+the same build. W3 carries that as an acceptance criterion (same build, different language), and W4/W5
+carry it for the library paths and the API credentials.
