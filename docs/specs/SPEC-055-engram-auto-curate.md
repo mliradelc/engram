@@ -195,16 +195,20 @@ Both operational skills and the recorded boundary law are updated in the same st
 
 ## Work breakdown
 
-| Item | Scope | Verification |
-|---|---|---|
-| W1 | publish hardening: collision proof, interrupted-copy proof, permission probe | real disc + injected collision |
-| W2 | ledger: one row per published file, written by Engram | ledger vs library diff |
-| W3 | Spanish rule: on-disc es → translate (English first) → transcribe the audio → `es-419` sidecar | disc with es track, disc with English only, disc with no usable subtitle |
-| W4 | supersede / upgrade rule | deliberately inferior re-rip |
-| W5 | TV `featurettes/` naming | TV disc with extras |
-| W6 | curator read-only switch + decommission runbook | phase 2 audit, then phase 4 |
-| W7 | reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord | a disc that only fits after the prune; a disc that fits after nothing |
-| W8 | deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately | a deliberately mislabelled disc |
-| W9 | title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference | one movie disc and one TV disc with extras |
+| Item | Scope | Verification | Issue |
+|---|---|---|---|
+| W1 | publish hardening: collision proof, interrupted-copy proof, permission probe | real disc + injected collision | — |
+| W2 | ledger: one row per published file, written by Engram | ledger vs library diff | #21 |
+| W3 | Spanish rule: on-disc es → translate (English first) → transcribe the audio → `es-419` sidecar | disc with es track, disc with English only, disc with no usable subtitle | #18 |
+| W4 | supersede / upgrade rule | deliberately inferior re-rip | #22 |
+| W5 | TV `featurettes/` naming | TV disc with extras | #23 |
+| W6 | curator read-only switch + decommission runbook | phase 2 audit, then phase 4 | — |
+| W7 | reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord | a disc that only fits after the prune; a disc that fits after nothing | #19 |
+| W8 | deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately | a deliberately mislabelled disc | #20 |
+| W9 | title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference | one movie disc and one TV disc with extras | in progress elsewhere |
 
-Each item is its own PR with tests, stacked on this branch until it merges to `main`.
+Each item is its own PR with tests, stacked on this branch until it merges to `main`. The items with
+an issue number are filed on the fork repo as `enhancement` issues; they are converted into features
+when picked up, so the issue is the intake and this table is the plan. W1 and W6 stay here as
+verification and decommission work rather than feature requests, and W9 (pipeline step 4) is already
+being built in a separate session.
