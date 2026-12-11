@@ -80,7 +80,7 @@ from app.matcher.manual_subtitle_import import (
 )
 from app.matcher.tmdb_client import get_number_of_seasons
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
-from app.models.disc_job import ContentType, DiscTitle, start_rip_refusal
+from app.models.disc_job import ContentType, DiscPlaylist, DiscTitle, start_rip_refusal
 from app.services.identity_prompts import BLOCKING_KINDS
 from app.services.import_guard import ImportBlock
 
@@ -209,8 +209,27 @@ class TitleResponse(BaseModel):
     discdb_match_details: str | None = None
     discdb_flagged: bool = False
     discdb_flag_reason: str | None = None
+    # SPEC-058, read-only join of the job's disc_playlists rows (C7): the
+    # playlist this title IS, its menu label (Phase 2; None = not read), and the
+    # title index whose content this title carries in another audio language.
+    # All None when the disc's structure was not read.
+    playlist_id: str | None = None
+    menu_label: str | None = None
+    language_variant_of: int | None = None
 
     model_config = {"from_attributes": True}
+
+
+class DiscPlaylistResponse(BaseModel):
+    """One playlist from the disc's own structure (SPEC-058). Evidence only."""
+
+    playlist_id: str
+    duration_seconds: int
+    clip_ids: list[str]
+    redundant_of: str | None = None
+    menu_label: str | None = None
+    menu_label_source: str | None = None
+    mapped_title_index: int | None = None
 
 
 class HistoryJobResponse(BaseModel):
@@ -979,12 +998,75 @@ async def get_job(job: DiscJob = Depends(get_job_or_404)) -> JobResponse:
 async def get_job_titles(
     job: DiscJob = Depends(get_job_or_404),
     session: AsyncSession = Depends(get_session),
-) -> list[DiscTitle]:
-    """Get all titles with match results for a job."""
+) -> list[DiscTitle] | list[TitleResponse]:
+    """Get all titles with match results for a job.
+
+    When the disc's playlist map was captured (SPEC-058), each title also
+    carries its playlist, menu label and language-variant link, joined
+    read-only from ``disc_playlists``; without a map those stay null.
+    """
+    from app.services.disc_structure_service import load_playlist_rows
+
     result = await session.execute(
         select(DiscTitle).where(DiscTitle.job_id == job.id).order_by(DiscTitle.title_index)
     )
-    return list(result.scalars().all())
+    titles = list(result.scalars().all())
+    rows = await load_playlist_rows(session, job.id)
+    if not rows:
+        return titles
+    return _titles_with_structure(titles, rows)
+
+
+def _titles_with_structure(
+    titles: list[DiscTitle], rows: list[DiscPlaylist]
+) -> list[TitleResponse]:
+    """``TitleResponse`` per title with the SPEC-058 fields joined from ``rows``."""
+    from app.core.analyst import mark_language_variants
+    from app.services.disc_structure_service import playlist_by_title, title_infos
+
+    pinned = playlist_by_title(rows)
+    infos = title_infos(titles, rows)
+    mark_language_variants(infos)
+    variant_of = {info.index: info.language_variant_of for info in infos}
+    responses = []
+    for t in titles:
+        row = pinned.get(t.title_index)
+        responses.append(
+            TitleResponse.model_validate(t).model_copy(
+                update={
+                    "playlist_id": row.playlist_id if row is not None else None,
+                    "menu_label": row.menu_label if row is not None else None,
+                    "language_variant_of": variant_of.get(t.title_index),
+                }
+            )
+        )
+    return responses
+
+
+@router.get("/jobs/{job_id}/structure", response_model=list[DiscPlaylistResponse])
+async def get_job_structure(
+    job: DiscJob = Depends(get_job_or_404),
+    session: AsyncSession = Depends(get_session),
+) -> list[DiscPlaylistResponse]:
+    """The disc's own playlist map for a job (SPEC-058), in playlist-id order.
+
+    Empty when the structure was never read (capture disabled, not a Blu-ray,
+    no backup or mountable disc): that means "unknown", not "no playlists".
+    """
+    from app.services.disc_structure_service import load_playlist_rows, row_clip_ids
+
+    return [
+        DiscPlaylistResponse(
+            playlist_id=row.playlist_id,
+            duration_seconds=row.duration_seconds or 0,
+            clip_ids=row_clip_ids(row),
+            redundant_of=row.redundant_of,
+            menu_label=row.menu_label,
+            menu_label_source=row.menu_label_source,
+            mapped_title_index=row.mapped_title_index,
+        )
+        for row in await load_playlist_rows(session, job.id)
+    ]
 
 
 class RosterEpisode(BaseModel):
@@ -3444,7 +3526,7 @@ async def simulate_fail_job(job_id: int, reason: str = "simulated failure") -> d
 
 @router.delete("/simulate/reset-all-jobs", dependencies=[Depends(require_debug)])
 async def reset_all_jobs(session: AsyncSession = Depends(get_session)) -> dict:
-    """Delete ALL jobs and titles regardless of state. Debug mode only."""
+    """Delete ALL jobs, titles and disc playlists regardless of state. Debug mode only."""
     from sqlalchemy import delete
 
     from app.services.job_manager import job_manager
@@ -3456,6 +3538,9 @@ async def reset_all_jobs(session: AsyncSession = Depends(get_session)) -> dict:
     # into whichever E2E test runs next.
     cancelled = await job_manager.drain_active_tasks()
 
+    # disc_playlists too (SPEC-058 C14): foreign keys are not enforced and
+    # SQLite reuses ids, so leftover rows would attach to a later job.
+    await session.execute(delete(DiscPlaylist))
     await session.execute(delete(DiscTitle))
     result = await session.execute(delete(DiscJob))
     await session.commit()
