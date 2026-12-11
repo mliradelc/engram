@@ -30,6 +30,8 @@
 
 This is Max's homelab fork of [Jsakkos/engram](https://github.com/Jsakkos/engram). Its `main` branch carries the fork changes listed below; the upstream branch preserves the unmodified upstream line that `main` used to track. Feature branches (`feat/*`, `enc-01/*`) remain the working branches for individual changes. Everything documented upstream still applies unless a line below says otherwise.
 
+The list below is maintained **with every fork feature**, not at release time: the bullet lands in the same PR as the code, so anything missing here is either internal or not yet published. The rule and its checklist live in [`CLAUDE.md`](CLAUDE.md) → *Fork divergence documentation (README)*.
+
 ### Fork-only features
 
 - **Remote ASR** — opt-in, chunk-level transcription through any OpenAI-compatible `POST /audio/transcriptions` endpoint (Mistral Voxtral in this homelab); local Whisper remains the default. See [SPEC-remote-asr.md](SPEC-remote-asr.md).
