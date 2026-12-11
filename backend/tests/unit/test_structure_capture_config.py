@@ -76,12 +76,14 @@ def alembic_db(tmp_path):
 
 @pytest.mark.unit
 class TestMigration:
-    def test_revision_is_the_single_head_on_top_of_disc_playlists(self, alembic_db):
+    def test_revision_sits_on_the_single_linear_history_on_top_of_disc_playlists(self, alembic_db):
         from alembic.script import ScriptDirectory
 
         cfg, _ = alembic_db
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == [REVISION]
+        heads = script.get_heads()
+        assert len(heads) == 1  # no branch introduced
+        assert REVISION in {rev.revision for rev in script.walk_revisions(head=heads[0])}
         assert script.get_revision(REVISION).down_revision == PARENT
 
     def test_upgrade_adds_the_column_on_for_an_existing_row(self, alembic_db):

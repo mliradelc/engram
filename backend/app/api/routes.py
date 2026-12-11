@@ -388,6 +388,8 @@ class ConfigResponse(BaseModel):
     always_review: bool
     # SPEC-058: read the disc's playlist structure at scan time (capture only).
     structure_capture_enabled: bool
+    # SPEC-058 variant policy: household audio languages, comma-separated codes.
+    preferred_audio_languages: str
     auto_curate: bool
     auto_curate_review_timeout_minutes: int
     naming_season_format: str
@@ -2426,6 +2428,7 @@ async def get_config() -> ConfigResponse:
         extras_policy=config.extras_policy,
         always_review=config.always_review,
         structure_capture_enabled=config.structure_capture_enabled,
+        preferred_audio_languages=config.preferred_audio_languages,
         auto_curate=config.auto_curate,
         auto_curate_review_timeout_minutes=config.auto_curate_review_timeout_minutes,
         naming_season_format=config.naming_season_format,
@@ -4224,6 +4227,7 @@ async def _collect_environment() -> dict:
             "extras_policy": config.extras_policy,
             "always_review": config.always_review,
             "structure_capture_enabled": config.structure_capture_enabled,
+            "preferred_audio_languages": config.preferred_audio_languages,
             "discdb_enabled": config.discdb_enabled,
             "makemkv_min_title_length": config.makemkv_min_title_length,
         },
