@@ -360,6 +360,41 @@ _STALL_WATCHED_STATES = (
 state_machine = JobStateMachine(event_broadcaster)
 
 
+async def _movie_structure_evidence(session, job_id: int, ripped_titles: list[DiscTitle]):
+    """``(structure, ripped TitleInfos, scanned TitleInfos)`` for a movie job (SPEC-058).
+
+    ``(None, None, None)`` when the job has no stored playlist map or it
+    cannot be read: the structure is evidence, never worth failing a rip.
+    The ripped infos carry what the map reads (source, segment map, audio
+    languages, playlist); the scanned ones cover every title the scan
+    listed, so coverage gaps are measured against the whole scan.
+    """
+    from app.services.disc_structure_service import (
+        load_playlist_rows,
+        rows_to_structure,
+        title_infos,
+    )
+
+    try:
+        rows = await load_playlist_rows(session, job_id)
+        structure = rows_to_structure(rows)
+        if structure is None:
+            return None, None, None
+        scanned_rows = (
+            (await session.execute(select(DiscTitle).where(DiscTitle.job_id == job_id)))
+            .scalars()
+            .all()
+        )
+        return structure, title_infos(ripped_titles, rows), title_infos(scanned_rows, rows)
+    except Exception:
+        logger.warning(
+            f"Job {sanitize_log_value(job_id)}: disc structure unreadable; "
+            "deciding the feature without it",
+            exc_info=True,
+        )
+        return None, None, None
+
+
 class JobManager:
     """Manages the lifecycle of disc processing jobs.
 
@@ -5228,7 +5263,7 @@ class JobManager:
                 job, job_id, extras, extras_policy, session, needs_review=False
             )
 
-        decision = await self._resolve_movie_feature(job, ripped_titles)
+        decision = await self._resolve_movie_feature(job, ripped_titles, session)
 
         for dt in ripped_titles:
             if dt.title_index in decision.extra_indices:
@@ -5416,12 +5451,17 @@ class JobManager:
         )
         return True
 
-    async def _resolve_movie_feature(self, job: DiscJob, ripped_titles: list[DiscTitle]):
+    async def _resolve_movie_feature(
+        self, job: DiscJob, ripped_titles: list[DiscTitle], session=None
+    ):
         """Decide which ripped title is the movie's main feature.
 
         Uses the movie's TMDB runtime (when available) plus a duration/bitrate
         fallback so long bonus tracks aren't mistaken for the feature. Returns a
         ``MainFeatureDecision`` (see ``select_movie_main_feature``).
+
+        With ``session``, the disc's stored playlist map (SPEC-058) is handed to
+        the selector as evidence; a job without one decides exactly as before.
         """
         from app.core.analyst import TitleInfo, select_movie_main_feature
         from app.matcher.tmdb_client import fetch_movie_runtime
@@ -5447,12 +5487,21 @@ class JobManager:
             )
             for t in ripped_titles
         ]
+        structure, scanned = None, None
+        if session is not None and job.id is not None:
+            structure, structure_infos, scanned = await _movie_structure_evidence(
+                session, job.id, ripped_titles
+            )
+            if structure is not None:
+                infos = structure_infos
         return select_movie_main_feature(
             infos,
             runtime,
             min_feature_duration=config.analyst_movie_min_duration,
             # SPEC-056: `is True`, not bool(): a mocked config's auto attribute is truthy.
             prefer_runtime_cut=getattr(config, "auto_curate", False) is True,
+            structure=structure,
+            scanned_titles=scanned,
         )
 
     @staticmethod

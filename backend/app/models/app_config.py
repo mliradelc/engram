@@ -193,6 +193,13 @@ class AppConfig(SQLModel, table=True):
     # discord_notify_ripped: an opt-in feature must read a NULL as disabled.
     backup_before_rip: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
+    # Read the disc's own playlist structure (BDMV/*.mpls) at scan time — evidence for the
+    # analyst and for title-loss detection. Capture only; never gates a rip (SPEC-058).
+    # DB-level switch, no UI toggle: server_default 1 so existing installs capture too.
+    structure_capture_enabled: bool = Field(
+        default=True, sa_column_kwargs={"server_default": text("1")}
+    )
+
     # Naming conventions (Python format strings)
     naming_season_format: str = "Season {season:02d}"
     naming_episode_format: str = "{show} - S{season:02d}E{episode:02d}"

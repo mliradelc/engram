@@ -717,6 +717,24 @@ class IdentificationCoordinator:
         else:
             await self._run_ripping(job_id)
 
+    async def _capture_disc_structure(self, job_id: int, titles: list) -> None:
+        """Record the disc's own playlist map for this job (SPEC-058 T7).
+
+        This is the hook site because it is the one scan that holds the job and
+        the freshly scanned titles; ``Extractor.scan_disc`` has neither (C3).
+        Gated on ``structure_capture_enabled``, which the worker thread reads
+        synchronously, so this path never touches the async engine. Awaited,
+        not spawned, so the rows exist before classification and the capture
+        is finished before the rip opens the drive. Every failure is logged and
+        swallowed.
+        """
+        try:
+            from app.services.disc_structure_service import capture_for_job
+
+            await asyncio.to_thread(capture_for_job, job_id, list(titles))
+        except Exception:  # structure is never worth failing a scan
+            logger.exception(f"Disc structure capture failed for job {sanitize_log_value(job_id)}")
+
     async def identify_disc(
         self, job_id: int, manual_identity: ManualIdentity | None = None
     ) -> None:
@@ -778,6 +796,11 @@ class IdentificationCoordinator:
                         job, session, "No titles found on disc"
                     )
                     return
+
+                # Evidence only (SPEC-058): never alters or fails the scan. Placed
+                # before classification, while this session holds no write lock,
+                # so the capture's own sync session never waits on it.
+                await self._capture_disc_structure(job_id, titles)
 
                 # Run classification pipeline
                 analysis = await self._run_classification(
