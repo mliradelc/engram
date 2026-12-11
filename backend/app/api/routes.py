@@ -3344,6 +3344,13 @@ class SimulateDiscRequest(BaseModel):
     and a blocking prompt is pending, the completed rip converges to
     REVIEW_NEEDED (same as the real B4 path).
     """
+    tmdb_id: int | None = None
+    """Resolved TMDB identity to stamp on the simulated job (DEBUG only).
+
+    A test seam so a simulated review job can have a resolved identity whether
+    or not a TMDB key is configured. ``None`` (the default) leaves ``tmdb_id``
+    unset, exactly as before.
+    """
 
 
 @router.post("/simulate/insert-disc", dependencies=[Depends(require_debug)])

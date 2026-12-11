@@ -21,6 +21,7 @@ import { TvdbSuggestionNotice } from './ReviewQueue/TvdbSuggestionNotice';
 import { TvdbAttribution } from './ReviewQueue/TvdbAttribution';
 import { TitleList } from './ReviewQueue/TitleList';
 import { Inspector } from './ReviewQueue/Inspector';
+import { ReviewSplit } from './ReviewQueue/ReviewSplit';
 import { llmErrorToFeedback, llmResultToFeedback, type LLMFeedback } from './ReviewQueue/llmFeedback';
 import { ApiError, getProcessOperation, runLLMMatch, reassignEpisode, setShowOrdering, setEpisodeNamespace, dismissTvdbSuggestion, startProcess, submitReviewBatch, rematchTitle, reIdentifyJob, type ProcessStartResponse, type ReviewDecisionPayload } from '../api/client';
 import { OperationStatusPanel } from './ReviewQueue/OperationStatusPanel';
@@ -1516,7 +1517,7 @@ function ReviewQueue() {
                                         {/* Edition input + Select: the feature's. A held
                                             extra is only kept or discarded (#773). */}
                                         {!isHeldMovieExtra(title) && (
-                                            <div style={{ width: 192 }}>
+                                            <div style={{ width: 192, maxWidth: '100%' }}>
                                                 <SvTextInput
                                                     value={selectedEditions[title.id] || ''}
                                                     onChange={(v) => handleEditionChange(title.id, v)}
@@ -1709,7 +1710,7 @@ function ReviewQueue() {
                                     padding: '7px 9px',
                                     outline: 'none',
                                     cursor: 'pointer',
-                                    minWidth: 220,
+                                    minWidth: 'min(220px, 100%)',
                                 }}
                             >
                                 <option value="">Pick season&#8230;</option>
@@ -1808,14 +1809,9 @@ function ReviewQueue() {
 
                 {/* List + inspector — the Inspector is the page's main
                     workspace, so it takes the larger share of the row. */}
-                <div
-                    style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)',
-                        gap: 18,
-                        alignItems: 'start',
-                    }}
-                >
+                <ReviewSplit
+                    selectionKey={selectedTitleId}
+                    list={<>
                     {/* Left: title list */}
                     <div>
                         <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -1941,7 +1937,8 @@ function ReviewQueue() {
                             </div>
                         )}
                     </div>
-
+                    </>}
+                    inspector={<>
                     {/* Right: inspector */}
                     <div>
                         <div style={{ marginBottom: 12 }}>
@@ -1987,7 +1984,8 @@ function ReviewQueue() {
                             </SvPanel>
                         )}
                     </div>
-                </div>
+                    </>}
+                />
                 </>)}
             </div>
             {showShortcuts && <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />}
