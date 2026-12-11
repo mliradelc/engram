@@ -1328,6 +1328,23 @@ async def test_config_round_trips_ripped_notification_fields(client):
 
 
 @pytest.mark.asyncio
+async def test_config_round_trips_structure_capture_enabled(client):
+    """SPEC-058: the disc-structure capture switch is visible on GET (on by
+    default) and a PUT can turn it off and back on. Without it in both
+    ConfigUpdate and ConfigResponse, an operator could only flip it in the DB."""
+    got = (await client.get("/api/config")).json()
+    assert got["structure_capture_enabled"] is True
+
+    resp = await client.put("/api/config", json={"structure_capture_enabled": False})
+    assert resp.status_code == 200
+    assert (await client.get("/api/config")).json()["structure_capture_enabled"] is False
+
+    resp = await client.put("/api/config", json={"structure_capture_enabled": True})
+    assert resp.status_code == 200
+    assert (await client.get("/api/config")).json()["structure_capture_enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_config_rejects_unknown_var_in_ripped_template(client):
     """The ripped template must be validated server-side like the other three."""
     resp = await client.put(
