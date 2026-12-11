@@ -63,10 +63,11 @@ export function ReviewSplit({ list, inspector, selectionKey = null }: ReviewSpli
   });
   const baseId = useId();
 
-  // Derive-from-props pattern (no setState in an effect).
+  // Derive-from-props pattern (no setState in an effect). Only a move from one
+  // title to another jumps: null -> id is ReviewQueue's auto-select on load.
   if (seenKey !== selectionKey) {
     setSeenKey(selectionKey);
-    if (isPhone && selectionKey != null) setPane("inspector");
+    if (isPhone && seenKey != null && selectionKey != null) setPane("inspector");
   }
 
   useEffect(() => {

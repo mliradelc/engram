@@ -55,4 +55,16 @@ describe("ReviewSplit", () => {
     rerender(<ReviewSplit list={list} inspector={inspector} selectionKey={2} />);
     expect(pane("inspector").hidden).toBe(false);
   });
+
+  // ReviewQueue auto-selects the first title after load (null -> id); that is
+  // not the user picking one, so the phone must stay on Titles.
+  it("stays on titles when the first title is auto-selected on load", () => {
+    stubViewport(375);
+    const { rerender } = render(
+      <ReviewSplit list={list} inspector={inspector} selectionKey={null} />,
+    );
+    rerender(<ReviewSplit list={list} inspector={inspector} selectionKey={1} />);
+    expect(pane("titles").hidden).toBe(false);
+    expect(pane("inspector").hidden).toBe(true);
+  });
 });
