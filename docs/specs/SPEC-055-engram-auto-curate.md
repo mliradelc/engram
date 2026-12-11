@@ -36,13 +36,13 @@ Engram acting at one of these eight points is a temporary arrangement, not the d
 | # | Step | Engram today (verified on `enc-01d`) | Gap |
 |---|---|---|---|
 | 1-2 | insert / detect | drive detection and job creation are upstream behaviour | none |
-| 3a | capacity gate | `job_manager.rip_capacity_refusal`: refuses the rip unless the staging disk clears `ENGRAM_MIN_RIP_FREE_BYTES` plus the selected titles' sizes (SPEC-052) | none |
+| 3a | capacity gate | `job_manager.rip_capacity_refusal` → `required_rip_bytes()`: refuses unless the disk clears `max(ENGRAM_MIN_RIP_FREE_BYTES, ceil(1.10 × selected sizes) + 1 GiB)` (`job_manager.py:138-144`) — a max with headroom, not a sum (SPEC-052) | none |
 | 3b | reclaim, then refuse | reclaim exists only **after** a job finishes: `CleanupService.prune_verified_staging` prunes a job's staging once every file is verified on the NAS. Nothing reclaims at the refusal point | **W7** — on refusal, prune verified completed staging, re-measure and retry once; still short → stop + Discord with the numbers. The prune must stay behind the NAS-verification guard, or this deletes rips |
 | 4 | title-worth analysis | heuristics + catalogue, not menu reading: `trash_classifier` (copyright loop ≤ 15 min with 0 audio; trailer ≤ 4 min and two agreeing signals), `auto_curate` feature pick (cut nearest TMDB runtime), LLM trailer verdict over the transcript, pre-rip SKIP of loops and catalogue trailers, extras that follow their feature on publish | **W9** — no disc menu/structure parser exists (BD-J/DVD navigation). Confirm whether "menu analysis" means reading the disc's menus or the current catalogue+transcript analysis is what he intends |
-| 5 | review with timeout, deep-ID on low confidence | `auto_curate_review_timeout_minutes` (default 180) auto-resolves a held movie using the machine's already-selected feature | **W8** — deep-ID is not in Engram at all (`grep deep_id backend/app` is empty); it is a curator capability. Port it or retire it deliberately |
+| 5 | review with timeout, deep-ID on low confidence | `auto_curate_review_timeout_minutes` (default 180, `app_config.py:187-189`) auto-resolves a held movie using the machine's already-selected feature. **TV reviews never time out**: the tick requires `MOVIE` + `MOVIE_ALWAYS_REVIEW_REASON` (`job_manager.py:2728-2767`) | **W8 (#20)** deep-ID by that name does not exist, but chromaprint, ASR matching and the LLM fallback do — the gap is the curator's ladder; **W12 (#30)** TV auto-resolve |
 | 6 | encode per classifier | `codec_classifier` + post-organize encode hook, hardware AV1 on Intel | none |
-| 7 | target-language rule (Spanish for this install) | **not in Engram.** ASR/Whisper exists for matching and trailer verdicts (`matcher/asr_*`, `transcription_prewarm`), and there is no subtitle generation or translation path. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, `es-419` sidecar, ASR transcript when no subtitle exists) | **W3 (#18)** — the biggest transfer: on-disc target language → else translate (English first) → else transcribe the audio → sidecar, all inside Engram. **Configurable target language, not a Spanish branch in the code** |
-| 8 | publish to the library | `library_publisher`: marker-gated, `.partial` + size check + atomic replace, no overwrite, no re-filing, nothing deleted, behind `auto_curate` + `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV` | mechanism is sound; the *destination and the follow-up* need Jellyfin configuration (**W10 / #25**): server URL, API key, and the movies/series library paths |
+| 7 | target-language rule (Spanish for this install) | **not in Engram.** ASR/Whisper exists for matching and trailer verdicts (`matcher/asr_*`, `transcription_prewarm`). Precise wording after the review: `.srt` files *are* written, but only into the matcher cache (downloads `subtitle_provider.py:441`, imports `manual_subtitle_import.py:209`); there is no **generated** subtitle, no sidecar beside published media, and no subtitle-text translation. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, `es-419` sidecar, ASR transcript when no subtitle exists) | **W3 (#18)** — the biggest transfer: on-disc target language → else translate (English first) → else transcribe the audio → sidecar, all inside Engram. **Configurable target language, not a Spanish branch in the code** |
+| 8 | publish to the library | `library_publisher`: marker-gated, `.partial` + size check + atomic replace (`:143-149`), no overwrite, nothing deleted, gated by `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV` alone. Two caveats the review found: the copy verifies **size only**, not the marker's sha256 (`encode_hook.py:886-897` has the verifier); and "no re-filing" is **movies-only** — `_already_in_library` returns False for TV by design (`:89-96`) | **W10 (#25)** Jellyfin config + targeted refresh; **W2 (#21)** hash verification in the publisher; **#28** TV identity enforcement |
 
 Read the table as the honest state: steps 1, 2, 3a, 6 and 8 work; step 4 is covered by analysis
 rather than menu reading; step 5 is half there; step 3b and step 7 are not there at all.
@@ -89,9 +89,14 @@ ledger rule R-3); nothing is deleted by this change.
 | `ENGRAM_LIBRARY_PUBLISH_MOVIES` | unset | Jellyfin movies root (e.g. `/media/movies`). Unset = publishing disabled. |
 | `ENGRAM_LIBRARY_PUBLISH_TV` | unset | Jellyfin TV root (e.g. `/media/tv`). Unset = publishing disabled. |
 
-`auto_curate` gates *decisions*; the two env vars gate *publishing*. Both must be set for a file to
-reach the library automatically. Publishing a file with no encode marker is impossible by
-construction (`library_publisher` reads the marker first).
+`auto_curate` gates *decisions*; the two env vars gate *publishing*. **Correction (review
+2026-12-11):** they are independent, and this paragraph used to claim otherwise. The publish path
+checks the env vars alone — `finalization_coordinator.py:131` → `library_publisher.is_enabled()`,
+which reads only `ENV_MOVIES`/`ENV_TV` — and `auto_curate` never appears in `library_publisher.py`.
+Setting the two roots publishes even with `auto_curate` off, which is a legitimate mode
+(*human-reviewed, then published*: the review-first workflow) and the one to run before the cutover.
+Publishing a file with no encode marker remains impossible by construction (`library_publisher` reads
+the marker first).
 
 ## Trash rules (`backend/app/core/trash_classifier.py`)
 
@@ -174,8 +179,12 @@ Both operational skills and the recorded boundary law are updated in the same st
   impossible (`library_publisher` reads the marker first).
 - No overwrite, ever: destination exists → refused and logged. `.partial` + size check + atomic
   `os.replace` is already the mechanism; the test that counts is a real collision, not a unit test.
-- No re-submission: a title already in the library (TMDB id or normalised title+year) is refused
-  with no bypass.
+- **Integrity, not just size**: the publisher verifies the marker's `published.sha256` before copying
+  (`encode_hook.py:886-897`). A same-size wrong-bytes file passes today's check, so a clobbered
+  encode reaches the library under the right name; hash verification is part of this cutover (#21).
+- No re-submission: movies by TMDB id or normalised title+year, with no bypass. TV is protected by
+  exact path only today — series+season+episode identity is #28, and it is a precondition for
+  treating episodes as covered by this criterion.
 - Nothing is deleted: `_discarded/` titles and staging copies survive publishing.
 - One writer: during phases 1-3 the curator's filing is provably off (its logs show no write).
 - Ledger row per published file: source staging path, marker, destination, bytes, timestamp.
@@ -188,10 +197,12 @@ Both operational skills and the recorded boundary law are updated in the same st
   under the movie and TV roots; probe with a write before phase 1.
 - **Partial publish** on a crash: `.partial` + size check + `os.replace` means a half file never
   appears under the final name — verify it with a deliberately interrupted copy.
-- **Open (principal):** is a missing Spanish track publish-blocking or publish-and-flag (today:
-  flag in the ledger)? What replaces a legacy rip — resolution, codec, source quality, or a manual
-  decision? Is CT104 retired entirely, or does it keep a translation/audit role? Publish
-  notifications per file or per disc?
+- **Answered (principal, 2026-12-11):** a missing target-language track is published **and flagged**
+  in the ledger, never blocking (#18). A legacy rip is replaced only on an explicit order, under a
+  configurable ordered rule, with the old file archived to `_staging/superseded/<UTC>/` (#22). TV
+  re-submission is refused by series+season+episode (#28).
+- **Still open (principal):** is CT104 retired entirely, or does it keep a translation/audit role?
+  Publish notifications per file or per disc?
 
 ## Work breakdown
 
@@ -200,19 +211,27 @@ Both operational skills and the recorded boundary law are updated in the same st
 | W1 | publish hardening: collision proof, interrupted-copy proof, permission probe | real disc + injected collision | — |
 | W2 | ledger: one row per published file, written by Engram | ledger vs library diff | #21 |
 | W3 | target-language rule (configurable; `es-419` on this install): on-disc target → translate (English first) → transcribe the audio → sidecar | disc with the target track, disc with English only, disc with no usable subtitle, and the same build switched to another language | #18 |
-| W4 | supersede / upgrade rule — needs the Jellyfin item, not just the file | deliberately inferior re-rip | #22 |
+| W4 | supersede / upgrade rule — needs the Jellyfin item, not just the file; archive the displaced original first, abort before the swap on API failure | deliberately inferior re-rip | #22 |
 | W5 | TV `featurettes/` naming + targeted refresh | TV disc with extras | #23 |
 | W6 | curator read-only switch + decommission runbook | phase 2 audit, then phase 4 | — |
 | W7 | reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord | a disc that only fits after the prune; a disc that fits after nothing | #19 |
 | W8 | deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately | a deliberately mislabelled disc | #20 |
 | W9 | title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference | one movie disc and one TV disc with extras | in progress elsewhere |
-| W10 | Jellyfin integration: server URL, API key, movies/series library paths, item lookup, targeted refresh, Overview write, delete-on-order | connect + lookup + refresh against the real server | #25 |
+| W10 | Jellyfin integration: server URL, API key, movies/series library paths, item lookup, targeted refresh, Overview write, delete-on-order. Traps: `is_safe_remote_url` rejects IP literals (`security.py:194-199`) so `jellyfin_url` needs the dashboard validator; movie lookup needs Jellyfin `ProviderIds`, not the `[tmdbid-N]` folder tag | connect + lookup + refresh against the real server | #25 |
+| W11 | encode handoff keying: the flat publish dir is keyed by basename (`encode_hook.py:729`), so disc B clobbers disc A's encode and the size-only publisher then copies the wrong bytes under the right name | two discs with an identically named extra both survive | #29 |
+| W12 | TV review auto-resolve: TV holds park forever (movie-only tick, `job_manager.py:2728-2767`) | clear-feature TV disc resolves on timeout; ambiguous disc stays held | #30 |
 
 Each item is its own PR with tests, stacked on this branch until it merges to `main`. The items with
 an issue number are filed on the fork repo as `enhancement` issues; they are converted into features
 when picked up, so the issue is the intake and this table is the plan. W1 and W6 stay here as
 verification and decommission work rather than feature requests, and W9 (pipeline step 4) is already
 being built in a separate session.
+
+**Review pass 2026-12-11** (independent reviewer over this spec, the code and both skills) produced
+five corrections to the issue set (#18, #20, #21, #22, #23), one to #25, three previously unowned gaps
+(W11, W12 and TV identity under W4) and the corrections above to this document. The one that matters
+most for safety: publishing is gated by the env roots alone, not by `auto_curate`, so the cutover
+documentation must never imply that `auto_curate` off makes the library safe from writes.
 
 ## Configuration surface (nothing hardcoded, per principal 2026-12-11)
 
