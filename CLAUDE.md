@@ -36,6 +36,8 @@ Upstream's README describes upstream behaviour. `README.md` → `## This fork (m
 
 The bullet ships in the same PR as the code. If you find a fork feature already merged without its bullet, fix the README in the next PR you touch rather than leaving the gap; say so in the PR body so the omission is visible in review.
 
+**CI enforces the trigger, not the prose.** The `Fork README Check` job (`ci.yml`) derives "fork-only" from the `upstream` branch rather than a maintained list: a changed path that branch does not contain at all (`backend/app/services/encode_hook.py`, `codec_classifier.py`, `encode_library.py`, `review_operation.py`, `move_progress.py`, and every future module the fork adds), or a new `ENGRAM_*` name it never mentions, fails the PR unless `README.md` changes too. Docs, root `*.md` records, `.github/`, scripts and tests are exempt. Internal-only work passes by putting a line starting `no README change:` and the reason in the PR body — the reason then sits in the PR instead of in a silent bypass. Run it before pushing: `python3 backend/scripts/check_fork_readme.py --base origin/main --head HEAD --dry-run`.
+
 ## Commands
 
 ### Both dev servers (from repo root)
