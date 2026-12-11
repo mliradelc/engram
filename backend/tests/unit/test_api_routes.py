@@ -1345,6 +1345,23 @@ async def test_config_round_trips_structure_capture_enabled(client):
 
 
 @pytest.mark.asyncio
+async def test_config_round_trips_preferred_audio_languages(client):
+    """SPEC-058 variant policy: the household language list is visible on GET
+    (empty by default, i.e. every language variant is reviewed) and a PUT can
+    set it and clear it again with an empty string."""
+    got = (await client.get("/api/config")).json()
+    assert got["preferred_audio_languages"] == ""
+
+    resp = await client.put("/api/config", json={"preferred_audio_languages": "deu,eng"})
+    assert resp.status_code == 200
+    assert (await client.get("/api/config")).json()["preferred_audio_languages"] == "deu,eng"
+
+    resp = await client.put("/api/config", json={"preferred_audio_languages": ""})
+    assert resp.status_code == 200
+    assert (await client.get("/api/config")).json()["preferred_audio_languages"] == ""
+
+
+@pytest.mark.asyncio
 async def test_config_rejects_unknown_var_in_ripped_template(client):
     """The ripped template must be validated server-side like the other three."""
     resp = await client.put(

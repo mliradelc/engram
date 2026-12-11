@@ -200,6 +200,15 @@ class AppConfig(SQLModel, table=True):
         default=True, sa_column_kwargs={"server_default": text("1")}
     )
 
+    # Household audio languages, comma-separated codes ("deu,eng"); 639-2 or 639-1,
+    # compared through normalize_language. With a list, a disc carrying one content
+    # in several languages is held for review only when some copies carry ALL of
+    # them and others do not; "" holds every such disc (SPEC-058 variant policy).
+    # DB/API-level setting, no UI field, like structure_capture_enabled.
+    preferred_audio_languages: str = Field(
+        default="", sa_column_kwargs={"server_default": text("''")}
+    )
+
     # Naming conventions (Python format strings)
     naming_season_format: str = "Season {season:02d}"
     naming_episode_format: str = "{show} - S{season:02d}E{episode:02d}"
