@@ -220,15 +220,27 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-@pytest.mark.skipif(
-    subprocess.run(
-        ("git", "rev-parse", "--verify", "--quiet", "origin/upstream"),
-        cwd=_REPO_ROOT,
-        capture_output=True,
-    ).returncode
-    != 0,
-    reason="origin/upstream is not fetched in this checkout",
+def _has_ref(name: str) -> bool:
+    """True when ``name`` resolves in this checkout (CI clones are a single ref)."""
+    return (
+        subprocess.run(
+            ("git", "rev-parse", "--verify", "--quiet", name),
+            cwd=_REPO_ROOT,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+# The real-repository tests need both refs; actions/checkout fetches neither, and
+# a test that reaches into git must skip there rather than fail the suite.
+_needs_git_refs = pytest.mark.skipif(
+    not (_has_ref("origin/main") and _has_ref("origin/upstream")),
+    reason="origin/main or origin/upstream is not fetched in this checkout",
 )
+
+
+@_needs_git_refs
 def test_real_repo_docs_only_commit_passes(frg):
     """The fork-divergence docs commit touches only markdown and must pass."""
     head = _git("rev-parse", "HEAD").strip()
@@ -249,6 +261,7 @@ def test_real_repo_docs_only_commit_passes(frg):
     assert all(not frg.is_exempt(path) for path in decision.fork_paths)
 
 
+@_needs_git_refs
 def test_real_collect_ignores_env_literals_in_fork_only_files(frg):
     """Regression: this PR's own test file names ENGRAM_* fixtures.
 
