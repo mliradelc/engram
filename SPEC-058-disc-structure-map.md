@@ -1,6 +1,8 @@
 # SPEC-058 — Read the disc's own structure (Phase 1 of the disc-menu mapping)
 
 **Status:** implement Phase 1 only. Phases 2 (menu labels / OCR) and 3 (DVD) are **out of scope**.
+§8a records **P2-0**, the Phase-2 prerequisite (capture the disc's navigation and menu assets), as a
+design record — it is not part of Phase 1 and is not implemented by it.
 **Source plan:** `/home/hermes/.hermes/plans/2026-12-11_132017-engram-disc-menu-mapping.md` (written by a
 previous session against tree `a11bb1225`; its line numbers and two of its code sites do **not** match
 this tree — see §4).
@@ -441,6 +443,68 @@ Commit: `feat(api): expose the disc playlist map per job`
 * `CHANGELOG.md` → `[Unreleased]` → `### Added`: one entry.
 
 Commit: `docs: fork README bullet and changelog for disc structure capture`
+
+---
+
+## 8a. Phase 2 prerequisite — P2-0: keep the disc's menu assets
+
+**Why this exists.** Phase 2 renders the disc's menu pages, so it needs the menu's own bytes. There are
+no backups anywhere, and a full-disc backup is the wrong trade on this host: the EYES_WIDE_SHUT disc is
+34.9 GB, CT111 has 118 GB total with 59 GB already in `engram-staging` and ~35 GB free, and one backup
+takes 30–60 minutes on that USB drive — it would block the next rip and barely fit.
+
+**What is actually needed.** The navigation set is kilobytes to a few megabytes; the menu's media lives
+in the short stream clips its playlists play, never in the feature clip.
+
+At scan time, while the disc is already mounted read-only for the Stage-3 structure capture, copy:
+
+| Path | Why |
+|---|---|
+| `BDMV/index.bdmv`, `BDMV/MovieObject.bdmv` | first-play and the navigation command tables |
+| `BDMV/PLAYLIST/*.mpls` | the map itself; makes it re-readable without the disc |
+| `BDMV/CLIPINF/*.clpi` | clip metadata the menu renderer pairs with each stream |
+| `BDMV/JAR/**` | BD-J menus (all of their code) |
+| `BDMV/AUXDATA/**`, `BDMV/META/**` | menu audio (`sound.bdmv`) and disc metadata |
+| `STREAM/*.m2ts` for every playlist ≤ `menu_clip_max_seconds` | the menu loops, warnings and studio logos |
+
+DVD (Phase 3) will add `VIDEO_TS/VTS_*_0.VOB` and the `.IFO` set; not in this task.
+
+**Where it lands.** `/config/menus/<disc-hash>/`, not staging: it must survive `staging_cleanup` and be
+shared by two jobs of the same disc. Alongside the files, a `manifest.json` records the disc hash, the
+volume label, the job ids that produced it, every copied file with its size, the mpls map fingerprint,
+and the outcome — `complete`, `truncated` (budget hit) or `skipped: <reason>`.
+
+**Rules.**
+- The disc is read, never written; nothing is copied from a rip output and nothing is written under
+  `/media/**`. `/config/menus` is the only destination.
+- Never blocks or fails a scan: every failure logs and records `skipped`, exactly like the structure
+  capture.
+- Idempotent: a second capture of the same disc hash into a directory holding a `complete` manifest does
+  nothing.
+- Budget before bytes: sum the selection first; if it exceeds `menu_capture_budget_mb`, copy the
+  navigation set plus the selected clips in ascending size until the budget is reached and record
+  `truncated`. Require `budget × 1.2` free on `/config` before the first byte, else `skipped:
+  no space`.
+- Config (same style as every other `AppConfig` field, with `server_default`, exposed through
+  `/api/config` in the same commit): `menu_capture_enabled` (default `True`),
+  `menu_capture_budget_mb` (default `2048`), `menu_clip_max_seconds` (default `600`).
+
+**Design for testability.** Keep it pure where it can be:
+`select_menu_files(root: Path, budget_bytes: int, max_seconds: int) -> MenuSelection` (the file list,
+their total, and whether it was truncated), with the copy and the free-space gate in a thin service
+function beside `disc_structure_service`.
+
+**Gates.**
+- unit: selection over a synthetic BDMV tree (navigation always kept, a 12-minute playlist's clips
+  excluded, ascending-size truncation when the budget is tight), idempotency, free-space refusal
+  (monkeypatched), and a scan-hook test proving a capture failure leaves the scan untouched;
+- the whole unit suite at the Phase-1 bar (only the three pre-existing environmental failures);
+- `ruff check` and `ruff format --check` on every touched file;
+- **real-disc acceptance, when the disc is next in the drive:** capture EYES_WIDE_SHUT, then prove
+  `read_bdmv(<copy>/BDMV)` returns all 26 playlists and that the copy's total size is under the budget.
+  Record the measured per-directory sizes in this spec — the budget default is a guess until then.
+
+**Out of scope:** OCR, libbluray, mpv, BD-J execution, and any decision about what a menu label means.
 
 ---
 
