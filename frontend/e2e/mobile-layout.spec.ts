@@ -74,6 +74,8 @@ async function reviewJob(request: APIRequestContext): Promise<number> {
     simulate_ripping: false,
     force_review_needed: true,
     review_reason: "Low-confidence episode matches need a review",
+    // Resolved identity, so a TMDB key stored by another spec can't put the identify gate in front of the panes.
+    tmdb_id: 100001,
   });
   await waitForState(request, id, ["review_needed"]);
   return id;
