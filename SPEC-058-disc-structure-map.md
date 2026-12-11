@@ -446,65 +446,73 @@ Commit: `docs: fork README bullet and changelog for disc structure capture`
 
 ---
 
-## 8a. Phase 2 prerequisite — P2-0: keep the disc's menu assets
+## 8a. Phase 2 prerequisite — P2-0: render the menu at scan time and keep the pages
 
-**Why this exists.** Phase 2 renders the disc's menu pages, so it needs the menu's own bytes. There are
-no backups anywhere, and a full-disc backup is the wrong trade on this host: the EYES_WIDE_SHUT disc is
-34.9 GB, CT111 has 118 GB total with 59 GB already in `engram-staging` and ~35 GB free, and one backup
-takes 30–60 minutes on that USB drive — it would block the next rip and barely fit.
+**What Phase 2 needs is not the disc's menu *bytes* — it is the *pixels* of the menu pages.** Keep the
+rendered page and its text, not the material they were rendered from, and Phase 2 never needs the drive
+again.
 
-**What is actually needed.** The navigation set is kilobytes to a few megabytes; the menu's media lives
-in the short stream clips its playlists play, never in the feature clip.
+**Why the asset copy was rejected** (the first design, measured and then discarded). Copying the
+navigation set plus the menu's stream clips came to 193–276 MiB a disc — cheap next to a 34.9 GiB
+full backup — but it cannot work for BD-J: a Java menu runs *behind* the feature playlist (`00120`,
+104 minutes on THE MATRIX RESURRECTIONS), so a partial copy has no video to render over, and copying the
+feature is the full backup again. HDMV discs would survive it; BD-J would not, and BD-J is half the
+shelf. The measurements stay below as the record of why the cheap-looking option was not the cheap one.
 
-At scan time, while the disc is already mounted read-only for the Stage-3 structure capture, copy:
+**The design.** At scan time, while the disc is already mounted read-only for the Stage-3 structure
+capture, run the menu renderer (§8b) and keep what it produced, per disc hash, in
+`/config/menus/<disc-hash>/`:
 
-| Path | Why |
+| Artifact | Content |
 |---|---|
-| `BDMV/index.bdmv`, `BDMV/MovieObject.bdmv` | first-play and the navigation command tables |
-| `BDMV/PLAYLIST/*.mpls` | the map itself; makes it re-readable without the disc |
-| `BDMV/CLIPINF/*.clpi` | clip metadata the menu renderer pairs with each stream |
-| `BDMV/JAR/**` | BD-J menus (all of their code) |
-| `BDMV/AUXDATA/**`, `BDMV/META/**` | menu audio (`sound.bdmv`) and disc metadata |
-| `STREAM/*.m2ts` for short playlists no ripped title claims | the menu loops, warnings and studio logos |
+| `page_<n>.png` | each menu page the overlay flushed, one per flush, no duplicates |
+| `pages.json` | per page: `tesseract` text for `eng+deu` (and any extra configured languages), the frame size, the timestamp, and whether it was the Top Menu |
+| `manifest.json` | disc hash, volume label, job ids, menu system (`hdmv` / `bdj`), renderer + JRE version, seconds elapsed, MiB read, OCR languages, outcome |
 
-DVD (Phase 3) will add `VIDEO_TS/VTS_*_0.VOB` and the `.IFO` set; not in this task.
-
-**Where it lands.** `/config/menus/<disc-hash>/`, not staging: it must survive `staging_cleanup` and be
-shared by two jobs of the same disc. Alongside the files, a `manifest.json` records the disc hash, the
-volume label, the job ids that produced it, every copied file with its size, the mpls map fingerprint,
-and the outcome — `complete`, `truncated` (budget hit) or `skipped: <reason>`.
+Budget: a handful of PNGs and a few kilobytes of text — **a few MB per disc**, not 193 MiB and not
+35 GiB. Measured tonight: the menu paints ~24 s after `bd_play` and after ~50 MB of disc reads on both
+an HDMV and a BD-J disc.
 
 **Rules.**
-- The disc is read, never written; nothing is copied from a rip output and nothing is written under
-  `/media/**`. `/config/menus` is the only destination.
-- Never blocks or fails a scan: every failure logs and records `skipped`, exactly like the structure
-  capture.
-- Idempotent: a second capture of the same disc hash into a directory holding a `complete` manifest does
+- The disc is read, never written; nothing is written under `/media/**`. `/config/menus` is the only
+  destination.
+- Never blocks or fails a scan: every failure logs and records `skipped: <reason>`, exactly like the
+  structure capture. A menu is evidence, never a gate on ripping.
+- **Every render is bounded**: `menu_render_seconds` (default 90) and `menu_render_max_mb` (default
+  150), plus an abort if a playlist over 140 minutes starts — a mis-driven BD-J disc plays the *film*
+  (one run read 37.8 GB before its deadline).
+- Idempotent: a second capture of the same disc hash into a directory with a `complete` manifest does
   nothing.
-- Budget before bytes: sum the selection first; if it exceeds `menu_capture_budget_mb`, copy the
-  navigation set plus the selected clips in ascending size until the budget is reached and record
-  `truncated`. Require `budget × 1.2` free on `/config` before the first byte, else `skipped:
-  no space`.
-- Config (same style as every other `AppConfig` field, with `server_default`, exposed through
-  `/api/config` in the same commit): `menu_capture_enabled` (default `True`),
-  `menu_capture_budget_mb` (default `2048`), `menu_clip_max_seconds` (default `600`).
+- Config, in the style of every other `AppConfig` field, with `server_default` and exposed through
+  `/api/config` in the same commit: `menu_capture_enabled` (default `True`),
+  `menu_render_seconds` (90), `menu_render_max_mb` (150).
 
-**Design for testability.** Keep it pure where it can be:
-`select_menu_files(root: Path, budget_bytes: int, max_seconds: int) -> MenuSelection` (the file list,
-their total, and whether it was truncated), with the copy and the free-space gate in a thin service
-function beside `disc_structure_service`.
+**Dependencies.** libbluray is already in the image, so HDMV rendering adds nothing. Decryption needs
+MakeMKV's `libmmbd.so.0` symlinked as `libaacs.so.0`/`libbdplus.so.0` and one `makemkvcon -r info`
+warm-up in the same container and `HOME` before libbluray opens the disc. BD-J additionally needs the
+two libbluray BD-J jars (840 KB), a **Temurin 17** JRE (136 MB — JDK 21 fails silently, see §8b) and
+`libxtst6`.
+
+**Design for testability.** Keep the render call behind one seam — a small
+`render_menu_pages(device, deadline_s, max_mb) -> RenderResult` — so the capture service, the manifest
+and the guards are unit-tested with a fake renderer, and only the renderer itself needs a disc.
 
 **Gates.**
-- unit: selection over a synthetic BDMV tree (navigation always kept, a 12-minute playlist's clips
-  excluded, ascending-size truncation when the budget is tight), idempotency, free-space refusal
-  (monkeypatched), and a scan-hook test proving a capture failure leaves the scan untouched;
+- unit: manifest writing and idempotency, the deadline/byte-cap/feature-playlist aborts (fake renderer),
+  the `skipped: no bdmv` path for a DVD, and a scan-hook test proving a capture failure leaves the scan
+  untouched;
 - the whole unit suite at the Phase-1 bar (only the three pre-existing environmental failures);
 - `ruff check` and `ruff format --check` on every touched file;
-- **real-disc acceptance, when the disc is next in the drive:** capture EYES_WIDE_SHUT, then prove
-  `read_bdmv(<copy>/BDMV)` returns all 26 playlists and that the copy's total size is under the budget.
-  Record the measured per-directory sizes in this spec — the budget default is a guess until then.
+- **real-disc acceptance:** EYES_WIDE_SHUT (HDMV) must produce a page whose OCR contains `PLAY MOVIE`
+  and the labels recorded in §8b; THE MATRIX RESURRECTIONS (BD-J) must produce its Java menu page; a DVD
+  must record `skipped: no bdmv` and leave the job untouched.
 
-**Out of scope:** OCR, libbluray, mpv, BD-J execution, and any decision about what a menu label means.
+**Order.** P2-0 first, then P2-1. P2-1 consumes these pages and the stored text and never touches the
+drive; without P2-0 every experiment would need a disc and the whole libbluray/libmmbd/JRE stack in the
+loop.
+
+**Out of scope:** interpreting a label (which playlist "Scene Selections" plays — that is P2-1), DVD
+menus (Phase 3), and any change to what is ripped, tagged or filed.
 
 **Measured on real discs (2026-12-11, read from the drive with the container stopped).**
 Two discs measured, and the first rule tried was wrong:
@@ -526,9 +534,11 @@ The BD-J disc also answers the question the HDMV disc could not: its `JAR/` is o
 files) and `AUXDATA/` 3.8 MiB, so the Java menus cost a few megabytes, not a second copy of the disc.
 No `META/` on either beyond 39 KiB.
 
-Consequence for the defaults: `menu_capture_budget_mb = 2048` is a ceiling that never binds
-(193–276 MiB measured), so keep it; `menu_clip_max_seconds = 600` is fine, but the title/fragment
-exclusion is what actually keeps the copy small.
+What these numbers settle: the asset copy was **not** the cheap option after all — 60–269 MiB a disc
+buys an offline tree that still cannot render a BD-J menu, while the pages it would have been rendered
+into cost a few MB. Keep the measurements as the record, and keep the rule they taught: exclude any
+playlist with a `mapped_title_index` or a `redundant_of`, because the naive "short playlist" rule swept
+in bonus featurettes (a 402 MiB clip on the first disc, 8.1 GiB — a fifth of the disc — on the second).
 
 **Mapping quality on the same two discs** — job 50: 12/12 titles mapped, every duration exact. Job 46:
 30/31 mapped, 30 exact. The one gap is a 240 s title whose two candidate playlists both last 240 s; one
@@ -562,8 +572,15 @@ sets. The rule is technically right and practically noisy: a review that lists t
 decisions on one anthology disc is not the experience intended. This is decision 1 of the plan, now with
 measurements behind it — across four discs the rule fires 0, 0, 1 and 10 times. The options are to accept
 the noise, to fire only when the household's languages are actually at stake, or to keep
-`language_variant_of` as annotation without holding the disc for review. **Not decided; recorded here so
-the choice is made on evidence.**
+`language_variant_of` as annotation without holding the disc for review.
+
+**Decided 2026-12-11 — policy 2: fire only when the household's languages are at stake.** A new config
+field `preferred_audio_languages` (comma-separated ISO-639-2, empty by default = today's behaviour) makes the
+review fire only when the group is **mixed** with respect to it: at least one member carries all the
+preferred languages and at least one does not. Barry Lyndon then still fires (the international copy has
+German, the English-only copy does not — a real choice about what enters the library), while The
+Animatrix stays silent (neither copy of any short has German, so the choice was never about the
+household's language) and `language_variant_of` is still annotated everywhere.
 
 **Phase 3 measured early (DIE MAUS SPOTS NON-STOP, job 39 — a DVD).** Included because the fail-soft path
 and the DVD budget were both unknown:
