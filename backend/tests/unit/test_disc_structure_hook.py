@@ -56,9 +56,33 @@ def sync_engine(monkeypatch):
     engine.dispose()
 
 
-def _seed(engine, **fields) -> int:
+class _FakeMount:
+    """Stands in for the drive mount: these tests never mount a real device."""
+
+    def __init__(self):
+        self.root = None  # what mount_disc_readonly hands back
+        self.mounted: list[str] = []
+        self.unmounts = 0
+
+    def mount(self, device):
+        self.mounted.append(device)
+        return self.root
+
+    def unmount(self):
+        self.unmounts += 1
+
+
+@pytest.fixture(autouse=True)
+def fake_mount(monkeypatch):
+    fake = _FakeMount()
+    monkeypatch.setattr(service, "mount_disc_readonly", fake.mount)
+    monkeypatch.setattr(service, "unmount_disc", fake.unmount)
+    return fake
+
+
+def _seed(engine, drive_id="/dev/sr0", **fields) -> int:
     with Session(engine) as session:
-        job = DiscJob(drive_id="/dev/sr0", volume_label="EYES_WIDE_SHUT", **fields)
+        job = DiscJob(drive_id=drive_id, volume_label="EYES_WIDE_SHUT", **fields)
         session.add(job)
         session.commit()
         session.refresh(job)
@@ -103,6 +127,105 @@ class TestCaptureForJob:
         monkeypatch.setattr(config_service, "_get_sync_engine", broken)
 
         assert service.capture_for_job(1, _TITLES) == 0
+
+
+# --- the mount (T8) -----------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestMountWiring:
+    def test_no_backup_reads_the_mounted_disc_then_unmounts(
+        self, sync_engine, tmp_path, fake_mount
+    ):
+        fake_mount.root = _bdmv(tmp_path / "mnt")
+        job_id = _seed(sync_engine)
+
+        assert service.capture_for_job(job_id, _TITLES) == 3
+        assert fake_mount.mounted == ["/dev/sr0"]
+        assert fake_mount.unmounts == 1
+        assert _rows(sync_engine, job_id) == {"00000": 0, "00034": 4, "00039": None}
+
+    def test_a_usable_backup_is_read_without_mounting(self, sync_engine, tmp_path, fake_mount):
+        root = _bdmv(tmp_path / "backup")
+        job_id = _seed(sync_engine, backup_status="completed", backup_path=str(root))
+
+        assert service.capture_for_job(job_id, _TITLES) == 3
+        assert fake_mount.mounted == []
+        assert fake_mount.unmounts == 0
+
+    @pytest.mark.parametrize("status", [None, "failed", "completed"])
+    def test_backup_without_a_playlist_folder_falls_back_to_the_drive(
+        self, sync_engine, tmp_path, fake_mount, status
+    ):
+        fake_mount.root = _bdmv(tmp_path / "mnt")
+        job_id = _seed(sync_engine, backup_status=status, backup_path=str(tmp_path / "gone"))
+
+        assert service.capture_for_job(job_id, _TITLES) == 3
+        assert fake_mount.mounted == ["/dev/sr0"]
+        assert fake_mount.unmounts == 1
+
+    def test_mount_failure_is_structure_unavailable(self, sync_engine, fake_mount):
+        job_id = _seed(sync_engine)  # fake_mount.root stays None: the mount failed
+
+        assert service.capture_for_job(job_id, _TITLES) == 0
+        assert fake_mount.mounted == ["/dev/sr0"]
+        assert fake_mount.unmounts == 0  # nothing was mounted
+        assert _rows(sync_engine, job_id) == {}
+
+    def test_a_capture_that_blows_up_still_unmounts(
+        self, sync_engine, tmp_path, fake_mount, monkeypatch
+    ):
+        fake_mount.root = _bdmv(tmp_path / "mnt")
+        job_id = _seed(sync_engine)
+
+        def boom(*a, **k):
+            raise RuntimeError("reader exploded")
+
+        monkeypatch.setattr(service, "capture", boom)
+
+        assert service.capture_for_job(job_id, _TITLES) == 0
+        assert fake_mount.unmounts == 1
+
+    def test_a_mount_that_raises_is_zero_and_not_unmounted(
+        self, sync_engine, fake_mount, monkeypatch
+    ):
+        job_id = _seed(sync_engine)
+
+        def boom(device):
+            raise RuntimeError("unexpected")
+
+        monkeypatch.setattr(service, "mount_disc_readonly", boom)
+
+        assert service.capture_for_job(job_id, _TITLES) == 0
+        assert fake_mount.unmounts == 0
+
+    @pytest.mark.parametrize(
+        ("drive_id", "spec"),
+        [
+            ("E:", None),
+            ("import", None),
+            ("/dev/sr0", "file:/backups/X"),
+            ("/dev/sr0", "iso:/x.iso"),
+        ],
+    )
+    def test_sources_without_a_device_path_are_never_mounted(
+        self, sync_engine, fake_mount, drive_id, spec
+    ):
+        job_id = _seed(sync_engine, drive_id=drive_id, source_spec=spec)
+
+        assert service.capture_for_job(job_id, _TITLES) == 0
+        assert fake_mount.mounted == []
+
+    def test_flag_off_never_mounts(self, sync_engine, fake_mount, monkeypatch):
+        job_id = _seed(sync_engine)
+        monkeypatch.setattr(
+            config_service,
+            "get_config_sync",
+            lambda: SimpleNamespace(structure_capture_enabled=False),
+        )
+
+        assert service.capture_for_job(job_id, _TITLES) == 0
+        assert fake_mount.mounted == []
 
 
 # --- the gate ---------------------------------------------------------------

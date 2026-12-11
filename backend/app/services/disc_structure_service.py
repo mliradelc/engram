@@ -33,12 +33,15 @@ from loguru import logger
 from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.disc_source import DiscSource
 from app.core.disc_structure import (
     _CLIP_SUFFIX,
     _PLAYLIST_SUFFIX,
     DiscStructure,
     _segment_clips,
+    mount_disc_readonly,
     read_bdmv,
+    unmount_disc,
 )
 from app.models.disc_job import DiscPlaylist
 
@@ -246,9 +249,40 @@ def capture_for_job(job_id: int, titles: Iterable[Any]) -> int:
             if job is None:
                 logger.info(f"Disc structure not captured: job {job_id} is not in the database")
                 return 0
-            return capture(session, job, titles)
+            device = None if _has_usable_backup(job) else _mountable_device(job)
+            if device is None:
+                return capture(session, job, titles)
+            mount_root = None
+            try:
+                mount_root = mount_disc_readonly(device)
+                return capture(session, job, titles, mount_root)
+            finally:
+                if mount_root is not None:
+                    unmount_disc()
     except Exception:  # evidence capture must never fail the scan that called it
         logger.opt(exception=True).warning(
             f"Disc structure capture failed for job {job_id}; nothing was recorded"
         )
         return 0
+
+
+def _has_usable_backup(job: DiscJob) -> bool:
+    """A completed backup whose playlist folder is there to read (C4's first root)."""
+    if getattr(job, "backup_status", None) != "completed" or not getattr(job, "backup_path", None):
+        return False
+    return (Path(job.backup_path) / "BDMV" / "PLAYLIST").is_dir()
+
+
+def _mountable_device(job: DiscJob) -> str | None:
+    """The job's optical device path, when it reads from one (``/dev/srN``).
+
+    A backup folder, an ISO, a manual import or a Windows drive letter has
+    nothing to mount here, so the capture just finds no tree.
+    """
+    try:
+        source = DiscSource.from_job(job)
+    except ValueError:
+        return None
+    if source.is_physical and source.value.startswith("/dev/"):
+        return source.value
+    return None

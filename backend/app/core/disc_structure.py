@@ -6,7 +6,9 @@ map so later stages can tie titles to playlists. It is evidence only: nothing he
 selects, discards or files anything, and every reader fails soft (``None`` / ``[]``)
 so an unreadable disc behaves exactly as if the structure had never been read.
 
-Pure stdlib, no I/O beyond reading the playlist files.
+Pure stdlib. Beyond reading the playlist files, the only I/O is the optional
+read-only mount of the drive (``mount_disc_readonly`` / ``unmount_disc``), used
+when no disc backup exists to read the tree from.
 
 MPLS layout (libbluray ``mpls_parse.c``):
 
@@ -22,7 +24,11 @@ MPLS layout (libbluray ``mpls_parse.c``):
 
 from __future__ import annotations
 
+import logging
+import os
 import struct
+import subprocess
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,6 +36,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.core.analyst import TitleInfo
+
+logger = logging.getLogger(__name__)
 
 TICKS_PER_SECOND = 45000
 
@@ -204,6 +212,79 @@ def read_bdmv(root: Path) -> DiscStructure | None:
     if not playlists:
         return None
     return DiscStructure(source="bdmv", playlists=mark_redundant(playlists))
+
+
+# --- reading the disc in the drive ------------------------------------------
+
+_MOUNT_POINT = Path("/mnt/engram-disc")
+# A UDF mount of a spinning disc takes seconds; anything far beyond that is a
+# drive in trouble, and the structure is not worth waiting on.
+_MOUNT_TIMEOUT_SECONDS = 30
+# One mount point serves the whole process, so a second drive's capture must
+# not mount over (or unmount) the first one's.
+_mount_lock = threading.Lock()
+_mounted_by_us = False
+
+
+def _run(argv: list[str]) -> None:
+    subprocess.run(argv, check=True, capture_output=True, timeout=_MOUNT_TIMEOUT_SECONDS)
+
+
+def _why(exc: BaseException) -> str:
+    stderr = getattr(exc, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    return (stderr or str(exc)).strip()
+
+
+def mount_disc_readonly(device: str = "/dev/sr0") -> Path | None:
+    """Mount ``device`` read-only at ``_MOUNT_POINT`` and return the mount root.
+
+    ``None``, having logged why, whenever it cannot: not a device path, no
+    medium, a disc the kernel cannot mount, no permission to mount, or the
+    mount point already in use (by another capture, or by a mount this process
+    did not make, which is left alone). Never raises. Pair every non-``None``
+    return with ``unmount_disc()``.
+    """
+    global _mounted_by_us
+    if not device.startswith("/dev/"):
+        logger.info(f"Disc structure: {device!r} is not a device path; not mounting it")
+        return None
+    with _mount_lock:
+        if _mounted_by_us:
+            logger.info(f"Disc structure: {_MOUNT_POINT} is held by another capture")
+            return None
+        try:
+            _MOUNT_POINT.mkdir(parents=True, exist_ok=True)
+            if os.path.ismount(_MOUNT_POINT):
+                logger.info(f"Disc structure: {_MOUNT_POINT} is already mounted; not touching it")
+                return None
+            _run(["mount", "-o", "ro", device, str(_MOUNT_POINT)])
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.info(f"Disc structure: could not mount {device} read-only: {_why(exc)}")
+            return None
+        _mounted_by_us = True
+        return _MOUNT_POINT
+
+
+def unmount_disc() -> None:
+    """Unmount what ``mount_disc_readonly`` mounted; a no-op otherwise. Never raises.
+
+    Falls back to a lazy unmount so a busy mount still lets go of the drive.
+    When even that fails the mount is remembered, so the next call retries it.
+    """
+    global _mounted_by_us
+    with _mount_lock:
+        if not _mounted_by_us:
+            return
+        for argv in (["umount", str(_MOUNT_POINT)], ["umount", "-l", str(_MOUNT_POINT)]):
+            try:
+                _run(argv)
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning(f"Disc structure: {' '.join(argv)} failed: {_why(exc)}")
+                continue
+            _mounted_by_us = False
+            return
 
 
 # --- titles against the structure -------------------------------------------
