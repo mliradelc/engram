@@ -1,0 +1,200 @@
+"""Read a Blu-ray's own playlist structure (SPEC-058, phase 1).
+
+MakeMKV reports titles; the disc itself says which playlist (``BDMV/PLAYLIST/*.mpls``)
+plays which clips (``BDMV/STREAM/*.m2ts``) in which order. This module reads that
+map so later stages can tie titles to playlists. It is evidence only: nothing here
+selects, discards or files anything, and every reader fails soft (``None`` / ``[]``)
+so an unreadable disc behaves exactly as if the structure had never been read.
+
+Pure stdlib, no I/O beyond reading the playlist files.
+
+MPLS layout (libbluray ``mpls_parse.c``):
+
+* header, 40 bytes: ``"MPLS"``, 4-byte version, ``u32 playlist_start``,
+  ``u32 mark_start``, ``u32 extension_start``, 20 reserved bytes;
+* ``PlayList()`` at ``playlist_start``: ``u32 length``, 2 reserved bytes,
+  ``u16 number_of_PlayItems``, ``u16 number_of_SubPaths``, then the items;
+* each ``PlayItem``: ``u16 length`` then a body of that many bytes whose first
+  20 are clip stem (5 ASCII digits), codec id (``M2TS``/``FMTS``), reserved (1),
+  multi-angle/connection condition (1), ``ref_to_STC_id`` (1), ``IN_time`` (u32),
+  ``OUT_time`` (u32), in 45 kHz ticks.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+TICKS_PER_SECOND = 45000
+
+_MAGIC = b"MPLS"
+_VERSIONS = frozenset({b"0100", b"0200", b"0300"})
+_HEADER_LEN = 40
+# PlayList(): u32 length + 2 reserved + u16 items + u16 subpaths
+_PLAYLIST_FIXED_LEN = 10
+# PlayItem body up to and including OUT_time
+_PLAYITEM_MIN_BODY = 20
+_CODECS = frozenset({b"M2TS", b"FMTS"})
+# 00000.mpls is the first-play stub (logo, warning screen), never a title.
+_FIRST_PLAY = "00000"
+
+
+@dataclass(frozen=True)
+class PlaylistInfo:
+    """One ``.mpls``: its clips in playback order and their summed runtime."""
+
+    playlist_id: str
+    duration_seconds: int
+    clip_ids: tuple[str, ...]
+    # Set when this playlist's clip run plays inside a longer playlist
+    # (menu loop, one episode of a play-all, one segment of a feature).
+    redundant_of: str | None = None
+
+    @property
+    def is_redundant(self) -> bool:
+        return self.redundant_of is not None
+
+
+@dataclass
+class DiscStructure:
+    """Every readable playlist on a disc, in playlist-id order."""
+
+    source: str  # "bdmv" (later: "ifo")
+    playlists: list[PlaylistInfo]
+
+    def by_clip(self, clip_id: str) -> PlaylistInfo | None:
+        """The first playlist (in list order) that plays ``clip_id``, if any."""
+        for playlist in self.playlists:
+            if clip_id in playlist.clip_ids:
+                return playlist
+        return None
+
+
+def _u16(data: bytes, offset: int) -> int:
+    return struct.unpack_from(">H", data, offset)[0]
+
+
+def _u32(data: bytes, offset: int) -> int:
+    return struct.unpack_from(">I", data, offset)[0]
+
+
+def parse_mpls_bytes(data: bytes, playlist_id: str) -> PlaylistInfo | None:
+    """Parse one ``.mpls`` file's bytes; ``None`` for anything malformed.
+
+    Duration is the sum of ``OUT_time - IN_time`` over the PlayItems, floored
+    to whole seconds. Sub-paths, marks and extensions are not read.
+    """
+    try:
+        return _parse_mpls(data, playlist_id)
+    except (struct.error, ValueError):
+        return None
+
+
+def _parse_mpls(data: bytes, playlist_id: str) -> PlaylistInfo | None:
+    if len(data) < _HEADER_LEN or data[:4] != _MAGIC or data[4:8] not in _VERSIONS:
+        return None
+
+    start = _u32(data, 8)
+    if start < _HEADER_LEN or start + _PLAYLIST_FIXED_LEN > len(data):
+        return None
+    end = start + 4 + _u32(data, start)
+    if end > len(data) or end < start + _PLAYLIST_FIXED_LEN:
+        return None
+    item_count = _u16(data, start + 6)
+    if item_count == 0:
+        return None
+
+    pos = start + _PLAYLIST_FIXED_LEN
+    clips: list[str] = []
+    ticks = 0
+    for _ in range(item_count):
+        if pos + 2 > end:
+            return None
+        length = _u16(data, pos)
+        body_start = pos + 2
+        if length < _PLAYITEM_MIN_BODY or body_start + length > end:
+            return None
+        body = data[body_start : body_start + length]
+        clip = body[0:5]
+        if not (clip.isascii() and clip.isdigit()) or body[5:9] not in _CODECS:
+            return None
+        in_time = _u32(body, 12)
+        out_time = _u32(body, 16)
+        if out_time < in_time:
+            return None
+        clips.append(clip.decode("ascii"))
+        ticks += out_time - in_time
+        pos = body_start + length
+
+    return PlaylistInfo(
+        playlist_id=playlist_id,
+        duration_seconds=ticks // TICKS_PER_SECOND,
+        clip_ids=tuple(clips),
+    )
+
+
+def _contains_run(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    n = len(needle)
+    return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
+
+
+def mark_redundant(playlists: list[PlaylistInfo]) -> list[PlaylistInfo]:
+    """Tag each playlist whose clip run plays contiguously inside a longer one.
+
+    "Longer" means more clips, so two playlists playing the same run tag
+    neither, and the longest playlist of a chain is never tagged. When several
+    longer playlists contain the run, the one with the most clips (then the
+    longest runtime, then the lowest id) is named. Returns new objects in the
+    input order; any previous ``redundant_of`` is recomputed.
+    """
+    result: list[PlaylistInfo] = []
+    for playlist in playlists:
+        run = playlist.clip_ids
+        containers = [
+            other
+            for other in playlists
+            if run
+            and len(other.clip_ids) > len(run)
+            and run[0] in other.clip_ids
+            and _contains_run(other.clip_ids, run)
+        ]
+        container = min(
+            containers,
+            key=lambda o: (-len(o.clip_ids), -o.duration_seconds, o.playlist_id),
+            default=None,
+        )
+        redundant_of = container.playlist_id if container is not None else None
+        result.append(replace(playlist, redundant_of=redundant_of))
+    return result
+
+
+def read_bdmv(root: Path) -> DiscStructure | None:
+    """Read every playlist under ``root/BDMV/PLAYLIST``.
+
+    ``root`` is a disc mount or a MakeMKV backup folder (the directory that
+    holds ``BDMV``). Skips the ``00000`` first-play stub and any file that
+    cannot be read or parsed; returns ``None`` when no playlist survives.
+    Playlists come back in id order with ``redundant_of`` already tagged.
+    """
+    playlist_dir = Path(root) / "BDMV" / "PLAYLIST"
+    try:
+        entries = sorted(playlist_dir.iterdir()) if playlist_dir.is_dir() else []
+    except OSError:
+        return None
+
+    playlists: list[PlaylistInfo] = []
+    for path in entries:
+        if path.suffix.lower() != ".mpls" or path.stem == _FIRST_PLAY:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        info = parse_mpls_bytes(data, path.stem)
+        if info is not None:
+            playlists.append(info)
+
+    if not playlists:
+        return None
+    return DiscStructure(source="bdmv", playlists=mark_redundant(playlists))
