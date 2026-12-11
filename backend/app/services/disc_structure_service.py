@@ -30,14 +30,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.analyst import TitleInfo
 from app.core.disc_source import DiscSource
 from app.core.disc_structure import (
     _CLIP_SUFFIX,
     _PLAYLIST_SUFFIX,
     DiscStructure,
+    PlaylistInfo,
     _segment_clips,
     mount_disc_readonly,
     read_bdmv,
@@ -46,9 +48,10 @@ from app.core.disc_structure import (
 from app.models.disc_job import DiscPlaylist
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlmodel import Session
 
-    from app.models.disc_job import DiscJob
+    from app.models.disc_job import DiscJob, DiscTitle
 
 
 @dataclass(frozen=True)
@@ -286,3 +289,80 @@ def _mountable_device(job: DiscJob) -> str | None:
     if source.is_physical and source.value.startswith("/dev/"):
         return source.value
     return None
+
+
+# --- reading the stored map back (SPEC-058 stage 4) -------------------------
+
+
+async def load_playlist_rows(session: AsyncSession, job_id: int) -> list[DiscPlaylist]:
+    """The job's stored playlist rows in playlist-id order; ``[]`` when it has none."""
+    result = await session.execute(
+        select(DiscPlaylist)
+        .where(DiscPlaylist.job_id == job_id)
+        .order_by(DiscPlaylist.playlist_id, DiscPlaylist.id)
+    )
+    return list(result.scalars().all())
+
+
+def row_clip_ids(row: DiscPlaylist) -> list[str]:
+    """A row's ``clip_ids`` JSON as a list of clip stems; ``[]`` when unreadable."""
+    try:
+        clips = json.loads(row.clip_ids) if row.clip_ids else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(clips, list):
+        return []
+    return [str(clip) for clip in clips]
+
+
+def rows_to_structure(rows: Iterable[DiscPlaylist]) -> DiscStructure | None:
+    """Rebuild the ``DiscStructure`` the rows were written from; ``None`` for no rows.
+
+    ``redundant_of`` comes back as stored, not recomputed.
+    """
+    rows = list(rows)
+    playlists = [
+        PlaylistInfo(
+            playlist_id=row.playlist_id,
+            duration_seconds=row.duration_seconds or 0,
+            clip_ids=tuple(row_clip_ids(row)),
+            redundant_of=row.redundant_of,
+        )
+        for row in rows
+    ]
+    if not playlists:
+        return None
+    source = next((row.source for row in rows if row.source), "bdmv")
+    return DiscStructure(source=source, playlists=playlists)
+
+
+def playlist_by_title(rows: Iterable[DiscPlaylist]) -> dict[int, DiscPlaylist]:
+    """``{title_index: row}`` for every row the capture pinned to a title."""
+    return {row.mapped_title_index: row for row in rows if row.mapped_title_index is not None}
+
+
+def title_info_of(title: DiscTitle, playlist_id: str = "") -> TitleInfo:
+    """The analyst's view of a stored title, with the fields the structure reads."""
+    return TitleInfo(
+        index=title.title_index,
+        duration_seconds=title.duration_seconds or 0,
+        size_bytes=title.file_size_bytes or 0,
+        chapter_count=title.chapter_count or 0,
+        source_filename=title.source_filename or "",
+        segment_count=title.segment_count or 0,
+        segment_map=title.segment_map or "",
+        audio_languages=title.audio_language_list() or [],
+        playlist_id=playlist_id,
+    )
+
+
+def title_infos(titles: Iterable[DiscTitle], rows: Iterable[DiscPlaylist] = ()) -> list[TitleInfo]:
+    """``title_info_of`` for each title, ``playlist_id`` filled from the pinned rows."""
+    pinned = playlist_by_title(rows)
+    return [
+        title_info_of(
+            t,
+            pinned[t.title_index].playlist_id if t.title_index in pinned else "",
+        )
+        for t in titles
+    ]

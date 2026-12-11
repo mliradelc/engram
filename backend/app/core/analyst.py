@@ -7,8 +7,16 @@ optionally enhanced by TMDB lookup signals.
 import itertools
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from app.core.disc_structure import (
+    DiscStructure,
+    LanguageVariant,
+    PlaylistInfo,
+    coverage_gaps,
+    find_language_variants,
+)
 from app.models.disc_job import ContentType
 
 logger = logging.getLogger(__name__)
@@ -269,6 +277,12 @@ class TitleInfo:
     # preferences may leave streams out of the rip (issue #241).
     audio_languages: list[str | None] = field(default_factory=list)
     subtitle_languages: list[str | None] = field(default_factory=list)
+    # The disc playlist (BDMV/PLAYLIST/NNNNN.mpls stem) this title IS, read from
+    # the disc's own structure (SPEC-058); "" when unknown. Evidence only.
+    playlist_id: str = ""
+    # Title index of the first title carrying this same content in another
+    # audio language (SPEC-058); None when this title is not such a copy.
+    language_variant_of: int | None = None
 
 
 @dataclass
@@ -333,6 +347,8 @@ def select_movie_main_feature(
     *,
     min_feature_duration: int = MOVIE_MIN_FEATURE_DURATION,
     prefer_runtime_cut: bool = False,
+    structure: DiscStructure | None = None,
+    scanned_titles: Sequence[TitleInfo] | None = None,
 ) -> MainFeatureDecision:
     """Pick the main feature among a movie disc's titles.
 
@@ -346,7 +362,96 @@ def select_movie_main_feature(
     pick the one nearest the TMDB runtime instead of asking. Obfuscation
     playlists (cuts within ``MOVIE_DISTINCT_CUT_SECONDS``), a tie, or no
     runtime still go to review.
+
+    ``structure`` is the disc's own playlist map (SPEC-058), ``None`` when it
+    was not read; ``None`` gives exactly the decision this function made before
+    the map existed. With a map, two consequences, both evidence only:
+
+    * candidates that are one content in different audio languages go to review
+      (before any feature is returned, ``prefer_runtime_cut`` included), so the
+      reviewer keeps the language they want instead of the runtime pick;
+    * a review reason gains a note naming content playlists no scanned title
+      accounts for (a possibly lost title). ``scanned_titles`` are every title
+      the scan listed, ripped or not (defaults to ``titles``), so a bonus track
+      skipped before the rip is not mistaken for a lost one.
     """
+    decision = _select_movie_main_feature(
+        titles,
+        runtime_minutes,
+        min_feature_duration=min_feature_duration,
+        prefer_runtime_cut=prefer_runtime_cut,
+        check_language_variants=structure is not None,
+    )
+    if structure is not None and decision.needs_review and decision.review_reason:
+        gaps = coverage_gaps(structure, titles if scanned_titles is None else scanned_titles)
+        if gaps:
+            decision.review_reason = f"{decision.review_reason} {_lost_playlist_warning(gaps)}"
+    return decision
+
+
+def _lost_playlist_warning(gaps: Sequence[PlaylistInfo]) -> str:
+    """The review-reason note for content playlists no title accounts for."""
+    listed = ", ".join(f"{p.playlist_id} ({p.duration_seconds // 60} min)" for p in gaps)
+    return (
+        f"The disc has playlist(s) {listed} with no ripped track — "
+        "check for a lost title before filing."
+    )
+
+
+def _language_variant_review(
+    titles: list[TitleInfo], candidates: list[TitleInfo], variants: list[LanguageVariant]
+) -> MainFeatureDecision:
+    """Review decision for feature candidates that differ only by audio language.
+
+    Same shape as the multi-candidate review below: every candidate stays a
+    candidate and only non-candidates are extras, so nothing is dropped.
+    """
+    languages: list[str] = []
+    for variant in variants:
+        for member in variant.languages:
+            for lang in member:
+                if lang and lang not in languages:
+                    languages.append(lang)
+    candidate_indices = [t.index for t in candidates]
+    return MainFeatureDecision(
+        feature_index=None,
+        extra_indices=[t.index for t in titles if t.index not in candidate_indices],
+        candidate_indices=candidate_indices,
+        needs_review=True,
+        review_reason=(
+            "This disc carries the same content in more than one language "
+            f"({', '.join(languages)}). Pick the copy to keep; nothing is discarded "
+            "automatically."
+        ),
+    )
+
+
+def mark_language_variants(titles: Sequence[TitleInfo]) -> list[LanguageVariant]:
+    """Set ``language_variant_of`` on every title that copies another's content.
+
+    Each variant group's lowest title index is the reference (left ``None``);
+    the other members point at it. Titles outside a group are reset to ``None``.
+    Returns the groups. Annotation only: no title is selected or dropped.
+    """
+    variants = find_language_variants(titles)
+    first_of: dict[int, int] = {}
+    for variant in variants:
+        for index in variant.title_indices[1:]:
+            first_of[index] = variant.title_indices[0]
+    for t in titles:
+        t.language_variant_of = first_of.get(t.index)
+    return variants
+
+
+def _select_movie_main_feature(
+    titles: list[TitleInfo],
+    runtime_minutes: int | None,
+    *,
+    min_feature_duration: int,
+    prefer_runtime_cut: bool,
+    check_language_variants: bool,
+) -> MainFeatureDecision:
+    """The feature choice itself; see :func:`select_movie_main_feature`."""
     if not titles:
         return MainFeatureDecision(feature_index=None)
 
@@ -390,6 +495,13 @@ def select_movie_main_feature(
 
     if len(candidates) == 1:
         return _single_feature(titles, candidates[0])
+
+    # SPEC-058: only with the disc's structure read, so a disc without it keeps
+    # today's decision. Same-language twins form no variant (C6).
+    if check_language_variants:
+        variants = find_language_variants(candidates)
+        if variants:
+            return _language_variant_review(titles, candidates, variants)
 
     if prefer_runtime_cut and runtime_minutes and runtime_minutes > 0:
         picked = _closest_distinct_cut(candidates, runtime_minutes)
