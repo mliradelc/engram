@@ -174,8 +174,12 @@ def _job(session: Session, **fields) -> DiscJob:
 
 
 def _disc_tree(root: Path) -> Path:
-    """A disc tree: a play-all of two episodes, each episode, and a lost 43-min title."""
-    _write_playlist(root, "00000", _mpls([_seconds("00099", 0, 20)]))  # first-play stub
+    """A disc tree: a logo stub, a play-all of two episodes, each episode, a lost 43-min title.
+
+    The 20 s ``00000`` stub is stored like any playlist that parses (C15): deciding
+    it is not content is the consumer's duration floor, not the capture's.
+    """
+    _write_playlist(root, "00000", _mpls([_seconds("00099", 0, 20)]))  # logo stub, kept
     _write_playlist(root, "00001", _mpls([_seconds("00010", 0, 1320), _seconds("00011", 0, 1320)]))
     _write_playlist(root, "00002", _mpls([_seconds("00010", 0, 1320)]))
     _write_playlist(root, "00003", _mpls([_seconds("00011", 0, 1320)]))
@@ -207,10 +211,11 @@ class TestCapture:
 
         written = capture(session, job, TITLES)
 
-        assert written == 4
+        assert written == 5
         session.expire_all()  # read back what was committed, not the identity map
         rows = _stored(session, job.id)
         assert [(r.playlist_id, r.mapped_title_index, r.redundant_of) for r in rows] == [
+            ("00000", None, None),
             ("00001", None, None),
             ("00002", 0, "00001"),
             ("00003", 1, "00001"),
@@ -226,14 +231,14 @@ class TestCapture:
         capture(session, job, TITLES)
         capture(session, job, TITLES)
 
-        assert len(_stored(session, job.id)) == 4
-        assert len(_stored(session, other.id)) == 4
+        assert len(_stored(session, job.id)) == 5
+        assert len(_stored(session, other.id)) == 5
 
     def test_mount_root_is_read_when_there_is_no_completed_backup(self, session, tmp_path):
         mount = _disc_tree(tmp_path / "mnt")
         job = _job(session)
 
-        assert capture(session, job, TITLES, mount_root=mount) == 4
+        assert capture(session, job, TITLES, mount_root=mount) == 5
 
     def test_completed_backup_is_preferred_over_the_mount(self, session, tmp_path):
         backup = tmp_path / "backup"
@@ -248,7 +253,7 @@ class TestCapture:
         mount = _disc_tree(tmp_path / "mnt")
         job = _job(session, backup_status="completed", backup_path=str(tmp_path / "gone"))
 
-        assert capture(session, job, TITLES, mount_root=mount) == 4
+        assert capture(session, job, TITLES, mount_root=mount) == 5
 
     @pytest.mark.parametrize("status", [None, "pending", "failed", "skipped"])
     def test_backup_that_did_not_complete_is_not_read(self, session, tmp_path, status):
