@@ -11,6 +11,42 @@
 > The cutover plan, the work that transfer still needs and the acceptance gates are below; none of
 > it is done yet.
 
+## The pipeline — the principal's definition (2026-12-11)
+
+This is the workflow Engram must own end to end, in his words and order. Anything that is not
+Engram acting at one of these eight points is a temporary arrangement, not the design.
+
+1. Disc is inserted.
+2. Engram detects the disc.
+3. Checks whether there is enough space for the rip.
+   **a.** If yes, start ripping.
+   **b.** If not, first try to remove completed jobs still on the ripping drive. If there is still
+   not enough space, stop, flag it and send a Discord message.
+4. Start ripping the titles. The new feature — disc menu analysis — decides which titles are worth
+   saving: the main feature plus the extras.
+5. After ripping, ask for review; with no action from the principal, start automatically and check the
+   low-confidence titles with deep-ID.
+6. Start encoding according to the classifier.
+7. **Spanish rule.** A title without any Spanish subtitle first translates from another language,
+   English first. If there is no subtitle at all, transcribe the audio (as has been done before).
+8. The encoded, classified media is moved into the Jellyfin library.
+
+### Where Engram stands against each step
+
+| # | Step | Engram today (verified on `enc-01d`) | Gap |
+|---|---|---|---|
+| 1-2 | insert / detect | drive detection and job creation are upstream behaviour | none |
+| 3a | capacity gate | `job_manager.rip_capacity_refusal`: refuses the rip unless the staging disk clears `ENGRAM_MIN_RIP_FREE_BYTES` plus the selected titles' sizes (SPEC-052) | none |
+| 3b | reclaim, then refuse | reclaim exists only **after** a job finishes: `CleanupService.prune_verified_staging` prunes a job's staging once every file is verified on the NAS. Nothing reclaims at the refusal point | **W7** — on refusal, prune verified completed staging, re-measure and retry once; still short → stop + Discord with the numbers. The prune must stay behind the NAS-verification guard, or this deletes rips |
+| 4 | title-worth analysis | heuristics + catalogue, not menu reading: `trash_classifier` (copyright loop ≤ 15 min with 0 audio; trailer ≤ 4 min and two agreeing signals), `auto_curate` feature pick (cut nearest TMDB runtime), LLM trailer verdict over the transcript, pre-rip SKIP of loops and catalogue trailers, extras that follow their feature on publish | **W9** — no disc menu/structure parser exists (BD-J/DVD navigation). Confirm whether "menu analysis" means reading the disc's menus or the current catalogue+transcript analysis is what he intends |
+| 5 | review with timeout, deep-ID on low confidence | `auto_curate_review_timeout_minutes` (default 180) auto-resolves a held movie using the machine's already-selected feature | **W8** — deep-ID is not in Engram at all (`grep deep_id backend/app` is empty); it is a curator capability. Port it or retire it deliberately |
+| 6 | encode per classifier | `codec_classifier` + post-organize encode hook, hardware AV1 on Intel | none |
+| 7 | Spanish rule | **not in Engram.** ASR/Whisper exists for matching and trailer verdicts (`matcher/asr_*`, `transcription_prewarm`), and there is no subtitle generation or translation path. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, `es-419` sidecar, ASR transcript when no subtitle exists) | **W3** — the biggest transfer: pick on-disc es → else translate (English first) → else transcribe the audio → write the `es-419` sidecar, all inside Engram |
+| 8 | publish to the library | `library_publisher`: marker-gated, `.partial` + size check + atomic replace, no overwrite, no re-filing, nothing deleted, behind `auto_curate` + `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV` | none in mechanism — only the cutover gates below |
+
+Read the table as the honest state: steps 1, 2, 3a, 6 and 8 work; step 4 is covered by analysis
+rather than menu reading; step 5 is half there; step 3b and step 7 are not there at all.
+
 ## Problem
 
 The Engram → CT104 curator handoff has failed repeatedly and each failure is a full stop:
@@ -163,9 +199,12 @@ Both operational skills and the recorded boundary law are updated in the same st
 |---|---|---|
 | W1 | publish hardening: collision proof, interrupted-copy proof, permission probe | real disc + injected collision |
 | W2 | ledger: one row per published file, written by Engram | ledger vs library diff |
-| W3 | Spanish subtitle pass | disc with es track, disc without |
+| W3 | Spanish rule: on-disc es → translate (English first) → transcribe the audio → `es-419` sidecar | disc with es track, disc with English only, disc with no usable subtitle |
 | W4 | supersede / upgrade rule | deliberately inferior re-rip |
 | W5 | TV `featurettes/` naming | TV disc with extras |
 | W6 | curator read-only switch + decommission runbook | phase 2 audit, then phase 4 |
+| W7 | reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord | a disc that only fits after the prune; a disc that fits after nothing |
+| W8 | deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately | a deliberately mislabelled disc |
+| W9 | title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference | one movie disc and one TV disc with extras |
 
 Each item is its own PR with tests, stacked on this branch until it merges to `main`.
