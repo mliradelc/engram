@@ -5464,6 +5464,7 @@ class JobManager:
         the selector as evidence; a job without one decides exactly as before.
         """
         from app.core.analyst import TitleInfo, select_movie_main_feature
+        from app.core.languages import parse_language_list
         from app.matcher.tmdb_client import fetch_movie_runtime
         from app.services.config_service import get_config
 
@@ -5494,6 +5495,8 @@ class JobManager:
             )
             if structure is not None:
                 infos = structure_infos
+        # isinstance, not getattr alone: a mocked config's missing attribute is a Mock.
+        preferred = getattr(config, "preferred_audio_languages", "")
         return select_movie_main_feature(
             infos,
             runtime,
@@ -5502,6 +5505,9 @@ class JobManager:
             prefer_runtime_cut=getattr(config, "auto_curate", False) is True,
             structure=structure,
             scanned_titles=scanned,
+            preferred_audio_languages=parse_language_list(
+                preferred if isinstance(preferred, str) else ""
+            ),
         )
 
     @staticmethod
