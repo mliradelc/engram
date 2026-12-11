@@ -513,6 +513,7 @@ Two discs measured, and the first rule tried was wrong:
 |---|---|---|---|---|---|---|
 | EYES_WIDE_SHUT (HDMV) | 26 | 8 | 259 KiB | 1,362 MiB (17 clips) | **193 MiB** (13 clips) | 35,730 MiB |
 | THE MATRIX RESURRECTIONS (BD-J) | 65 | 26 | 7.4 MiB (JAR 3.3, AUXDATA 3.8) | 8,120 MiB (48 clips) | **269 MiB** (16 clips) | 43,920 MiB |
+| BARRY LYNDON (HDMV) | 39 | 0 | 279 KiB (META 122) | 310 MiB (41 clips) | **112 MiB** (39 clips) | 36,620 MiB |
 
 The naive "short playlist" rule swept in the bonus featurettes that are also short (a 402 MiB clip on
 the first disc, 8.1 GiB — a fifth of the disc — on the second), for material the rip already has. The
@@ -533,6 +534,24 @@ exclusion is what actually keeps the copy small.
 of them (`00140`) is the same clip played four times, i.e. a menu loop. The one-to-one rule left it
 unmapped rather than guess, and the 300 s floor of `coverage_gaps` keeps a 240 s loop out of the lost-title
 alarm — both correct, and both worth a regression test.
+
+**The headline case found in the wild (BARRY LYNDON, job 47).** Four titles, 39 playlists, 0 fragments,
+4/4 mapped. And the disc carries the film twice:
+
+```
+t00  11103 s  playlist 00100  audio en,en,fr,de,it,es,es,pt   variant_of=None
+t01  11103 s  playlist 00101  audio en,en                     variant_of=0
+t02    340 s  playlist 00055  audio []                        variant_of=None
+t03    129 s  playlist 00201  audio en×7                      variant_of=None
+variant groups: ((0, 1), ((en,en,fr,de,it,es,es,pt), (en,en)))
+```
+
+Both playlists play the same single clip at the same length: one international edition with six dub
+tracks, one English-only. Phase 1 therefore holds this film for review with *"this disc carries the same
+content in more than one language"* — the specific decision the plan deferred to the principal (keep both
+copies, or keep the household language). It also shows the guard working: t02 has no audio languages and
+t03's tracks are all English, so neither is dragged into a variant group. Verified through the deployed
+join code (`title_infos` → `mark_language_variants`), not by inspection.
 
 ---
 
