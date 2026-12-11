@@ -41,8 +41,6 @@ _PLAYLIST_FIXED_LEN = 10
 # PlayItem body up to and including OUT_time
 _PLAYITEM_MIN_BODY = 20
 _CODECS = frozenset({b"M2TS", b"FMTS"})
-# 00000.mpls is the first-play stub (logo, warning screen), never a title.
-_FIRST_PLAY = "00000"
 
 
 @dataclass(frozen=True)
@@ -178,9 +176,12 @@ def read_bdmv(root: Path) -> DiscStructure | None:
     """Read every playlist under ``root/BDMV/PLAYLIST``.
 
     ``root`` is a disc mount or a MakeMKV backup folder (the directory that
-    holds ``BDMV``). Skips the ``00000`` first-play stub and any file that
-    cannot be read or parsed; returns ``None`` when no playlist survives.
-    Playlists come back in id order with ``redundant_of`` already tagged.
+    holds ``BDMV``). Every playlist that parses is kept, ``00000`` included
+    (it can be the feature itself); only files that cannot be read or parsed
+    are skipped, and ``None`` comes back when no playlist survives. Deciding
+    whether a short logo/warning playlist counts as content is the consumer's
+    job (``coverage_gaps``' ``min_seconds``). Playlists come back in id order
+    with ``redundant_of`` already tagged.
     """
     playlist_dir = Path(root) / "BDMV" / "PLAYLIST"
     try:
@@ -190,7 +191,7 @@ def read_bdmv(root: Path) -> DiscStructure | None:
 
     playlists: list[PlaylistInfo] = []
     for path in entries:
-        if path.suffix.lower() != ".mpls" or path.stem == _FIRST_PLAY:
+        if path.suffix.lower() != ".mpls":
             continue
         try:
             data = path.read_bytes()

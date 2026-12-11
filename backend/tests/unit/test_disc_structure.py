@@ -210,17 +210,36 @@ def test_out_before_in_is_none():
 # --- read_bdmv -------------------------------------------------------------
 
 
-def test_read_bdmv_finds_playlists_and_skips_the_first_play_stub(tmp_path):
-    _write_playlist(tmp_path, "00000", _mpls([_seconds("00099", 0, 2)]))
+def test_read_bdmv_keeps_playlist_00000_beside_the_others(tmp_path):
+    """00000 can be the feature (EYES_WIDE_SHUT: 9541 s, ``t00 src=00000.mpls``)."""
+    _write_playlist(tmp_path, "00000", _mpls([_seconds("00050", 0, 9541)]))
     _write_playlist(tmp_path, "00200", _mpls([_seconds("00001", 0, 2580)]))
 
     structure = read_bdmv(tmp_path)
 
     assert structure is not None
     assert structure.source == "bdmv"
-    assert [p.playlist_id for p in structure.playlists] == ["00200"]
-    assert structure.playlists[0].duration_seconds == 2580
-    assert structure.playlists[0].clip_ids == ("00001",)
+    assert [p.playlist_id for p in structure.playlists] == ["00000", "00200"]
+    assert structure.playlists[0].duration_seconds == 9541
+    assert structure.playlists[0].clip_ids == ("00050",)
+    assert structure.playlists[1].duration_seconds == 2580
+    assert structure.playlists[1].clip_ids == ("00001",)
+
+
+def test_a_short_00000_is_read_but_the_duration_floor_keeps_it_out_of_gaps(tmp_path):
+    """A logo/warning 00000 is filtered by ``min_seconds``, not by its id."""
+    _write_playlist(tmp_path, "00000", _mpls([_seconds("00099", 0, 5)]))
+    _write_playlist(tmp_path, "00200", _mpls([_seconds("00001", 0, 2580)]))
+
+    structure = read_bdmv(tmp_path)
+
+    assert structure is not None
+    assert [(p.playlist_id, p.duration_seconds) for p in structure.playlists] == [
+        ("00000", 5),
+        ("00200", 2580),
+    ]
+    gaps = coverage_gaps(structure, [], min_seconds=300)
+    assert [p.playlist_id for p in gaps] == ["00200"]
 
 
 def test_read_bdmv_ignores_unreadable_playlists(tmp_path):
@@ -241,7 +260,7 @@ def test_read_bdmv_without_a_playlist_dir_is_none(tmp_path):
 
 def test_read_bdmv_with_only_unreadable_playlists_is_none(tmp_path):
     _write_playlist(tmp_path, "00001", b"MPLS")
-    _write_playlist(tmp_path, "00000", _mpls([_seconds("00001", 0, 5)]))
+    _write_playlist(tmp_path, "00000", b"garbage")
 
     assert read_bdmv(tmp_path) is None
 
