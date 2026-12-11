@@ -185,6 +185,12 @@ test.describe("Phone layout (375x812)", () => {
     await failedJob(request);
     await page.goto(PATHS.history);
     await settle(page);
+    // On a phone the stats rail stacks below the list instead of squeezing it.
+    await expect(page.getByTestId("sv-history-stats-rail")).toBeVisible();
+    const list = await page.getByTestId("sv-history-main").boundingBox();
+    const rail = await page.getByTestId("sv-history-stats-rail").boundingBox();
+    expect(list && rail).toBeTruthy();
+    if (list && rail) expect(rail.y).toBeGreaterThanOrEqual(list.y + list.height - 1);
     await expectFitsPhone(page);
     await shoot(page, "history");
   });
