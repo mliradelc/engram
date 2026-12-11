@@ -465,7 +465,7 @@ At scan time, while the disc is already mounted read-only for the Stage-3 struct
 | `BDMV/CLIPINF/*.clpi` | clip metadata the menu renderer pairs with each stream |
 | `BDMV/JAR/**` | BD-J menus (all of their code) |
 | `BDMV/AUXDATA/**`, `BDMV/META/**` | menu audio (`sound.bdmv`) and disc metadata |
-| `STREAM/*.m2ts` for every playlist ≤ `menu_clip_max_seconds` | the menu loops, warnings and studio logos |
+| `STREAM/*.m2ts` for short playlists no ripped title claims | the menu loops, warnings and studio logos |
 
 DVD (Phase 3) will add `VIDEO_TS/VTS_*_0.VOB` and the `.IFO` set; not in this task.
 
@@ -505,6 +505,27 @@ function beside `disc_structure_service`.
   Record the measured per-directory sizes in this spec — the budget default is a guess until then.
 
 **Out of scope:** OCR, libbluray, mpv, BD-J execution, and any decision about what a menu label means.
+
+**Measured on a real disc (EYES_WIDE_SHUT, 2026-12-11, read from the drive with the container stopped).**
+Two selections were measured, and the first one was wrong:
+
+| Selection | Clips | Size |
+|---|---|---|
+| navigation set (`index.bdmv`, `MovieObject.bdmv`, `PLAYLIST/`, `CLIPINF/`) | 64 files | **259 KiB** |
+| every playlist ≤ 600 s (naive rule) | 17 clips | 1,362 MiB |
+| short playlists **no ripped title claims and not fragments** (the rule above) | 13 clips | **193 MiB** |
+| the whole disc's `STREAM/` — what a full backup carries | — | 35,730 MiB |
+
+The naive "short playlist" rule swept in the bonus featurettes that are also short (the 402 MiB clip
+was one), quadrupling the copy for material the rip already has. The rule must therefore exclude any
+playlist with a `mapped_title_index` and any with `redundant_of` set. On this disc the selected clips
+are exactly the menu loops, warnings and studio logos, 0.1–46 MiB each. This is an HDMV-menu disc: no
+`JAR/`, `AUXDATA/` or `META/` directories exist, so a BD-J disc is still unmeasured — expect its JAR
+share to be a few MB.
+
+Consequence for the defaults: `menu_capture_budget_mb = 2048` is a ceiling that never binds on a disc
+like this one (193 MiB + 2× headroom still fits), so keep it; `menu_clip_max_seconds = 600` is fine but
+the title/fragment exclusion is what actually keeps the copy small.
 
 ---
 
