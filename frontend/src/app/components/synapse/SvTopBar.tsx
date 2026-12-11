@@ -304,7 +304,11 @@ export function SvTopBar({
             color: menuOpen ? sv.cyanHi : sv.inkDim,
             padding: "7px 9px",
             cursor: "pointer",
+            // 44px touch target; display stays on the className so md:hidden still hides it.
+            minWidth: 44,
+            minHeight: 44,
             alignItems: "center",
+            justifyContent: "center",
           }}
         >
           {menuOpen ? <X size={16} /> : <Menu size={16} />}
@@ -400,6 +404,7 @@ function MenuAction({
         fontWeight: 700,
         letterSpacing: "0.16em",
         padding: "10px 12px",
+        minHeight: 44,
         cursor: "pointer",
       }}
     >
@@ -440,6 +445,7 @@ function NavTab({
   };
   if (inMenu) {
     wrap.padding = "12px 12px";
+    wrap.minHeight = 44;
     wrap.borderBottom = `1px solid ${sv.line}`;
     wrap.background = active ? "rgba(94,234,212,0.06)" : "transparent";
   }

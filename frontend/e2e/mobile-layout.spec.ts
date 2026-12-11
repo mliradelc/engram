@@ -17,7 +17,7 @@ const PATHS = {
 // The BUTTON that opens the phone menu (the sheet, `sv-mobile-menu`, only exists while open).
 const MOBILE_MENU = "sv-menu-btn";
 // Routes still broken on phone. Each fix task removes its name; test.fail() then forces it.
-const KNOWN_BROKEN = new Set<string>(["topbar-tap"]);
+const KNOWN_BROKEN = new Set<string>([]);
 
 test.use({ viewport: PHONE });
 
@@ -178,6 +178,15 @@ test.describe("Phone layout (375x812)", () => {
     expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width);
     expect(box.width).toBeGreaterThanOrEqual(44);
     expect(box.height).toBeGreaterThanOrEqual(44);
+    // The sheet's controls are touch targets too.
+    await menu.click();
+    const sheet = page.getByTestId("sv-mobile-menu");
+    await expect(sheet).toBeVisible();
+    for (const target of await sheet.locator("a, button").all()) {
+      const b = await target.boundingBox();
+      expect(b, "sheet control has a box").not.toBeNull();
+      if (b) expect(b.height, "sheet control height").toBeGreaterThanOrEqual(44);
+    }
   });
 
   test("history list", async ({ page, request }) => {
