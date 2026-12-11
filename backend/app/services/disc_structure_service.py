@@ -219,3 +219,36 @@ def _capture(
     tried = ", ".join(f"{kind} at {root}" for kind, root in roots) or "no backup or mounted disc"
     logger.info(f"Disc structure unavailable for job {job_id} (tried: {tried})")
     return 0
+
+
+def capture_for_job(job_id: int, titles: Iterable[Any]) -> int:
+    """The scan-time hook's thread body (SPEC-058 T7): capture with a session of its own.
+
+    Runs inside ``asyncio.to_thread``, so everything here is synchronous: the
+    ``structure_capture_enabled`` gate is read with ``get_config_sync`` (how
+    worker-thread code reads config), and a ``Session`` is opened on the shared
+    sync engine rather than borrowing the caller's ``AsyncSession`` (C12); the
+    job is re-read there. ``titles`` are the scan's ``TitleInfo`` objects.
+    Never raises; returns the rows written, 0 when nothing was.
+    """
+    try:
+        from sqlmodel import Session
+
+        from app.models.disc_job import DiscJob
+        from app.services.config_service import _get_sync_engine, get_config_sync
+
+        if getattr(get_config_sync(), "structure_capture_enabled", False) is not True:
+            logger.debug(f"Disc structure capture is disabled; skipped for job {job_id}")
+            return 0
+
+        with Session(_get_sync_engine()) as session:
+            job = session.get(DiscJob, job_id)
+            if job is None:
+                logger.info(f"Disc structure not captured: job {job_id} is not in the database")
+                return 0
+            return capture(session, job, titles)
+    except Exception:  # evidence capture must never fail the scan that called it
+        logger.opt(exception=True).warning(
+            f"Disc structure capture failed for job {job_id}; nothing was recorded"
+        )
+        return 0

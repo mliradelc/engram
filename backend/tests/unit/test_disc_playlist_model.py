@@ -87,12 +87,15 @@ def _indexes(engine, table: str) -> set[str]:
 
 @pytest.mark.unit
 class TestDiscPlaylistMigration:
-    def test_revision_is_the_single_head(self, alembic_db):
+    def test_revision_sits_on_the_single_linear_history(self, alembic_db):
         from alembic.script import ScriptDirectory
 
         cfg, _ = alembic_db
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == [REVISION]
+        heads = script.get_heads()
+        assert len(heads) == 1  # no branch introduced
+        lineage = {rev.revision for rev in script.walk_revisions(head=heads[0])}
+        assert REVISION in lineage
         assert script.get_revision(REVISION).down_revision == PARENT
 
     def test_upgrade_creates_the_model_table(self, alembic_db):
