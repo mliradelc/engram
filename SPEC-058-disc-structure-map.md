@@ -147,6 +147,17 @@ new `/structure` endpoint and say so in the report — do not invent a column.
 **C8 — no new runtime dependency in Phase 1.** `disc_structure.py` uses only `struct`, `dataclasses`,
 `pathlib`, `subprocess` (Stage 3 mount only) and `logging` via callers. No `libbluray`, no OCR.
 
+**C9 — the join key is the playlist id, and `source_filename` is not always a clip** (verified after
+Stage 1 against real scan fixtures, e.g. `tests/unit/test_discdb_classifier.py` → `BLUEY_SCAN`, which
+carries `00002.mpls` for one title and `00002.m2ts` for another on the same disc). MakeMKV's TINFO 16
+names either the playlist a Blu-ray title was ripped from (`NNNNN.mpls`) or a bare clip
+(`NNNNN.m2ts`). So a title maps to a playlist by **its own source stem when that stem is a playlist
+id**, and only falls back to clip matching (segment map / bare clip) when it is not. `coverage_gaps`
+must treat a playlist as covered by any of: a title ripped from it, a title whose segment map names
+one of its clips, a bare `.m2ts` title of one of its clips, or a clip of a playlist a title was ripped
+from. Taking the source plan's wording literally ("the first clip id equals the `source_filename`
+stem") would mark every ripped playlist as a lost title — do not.
+
 **If you find any other claim in this spec or in the source plan that the code contradicts, correct it,
 say so explicitly in your report, and continue — do not silently work around it.**
 
