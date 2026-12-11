@@ -415,3 +415,5 @@ def library_snapshot(
     return build_library(
         cached_scan(roots), tv_root=tv_root, movies_root=movies_root, status=status
     )
+
+# gate probe: touch a fork-only module, no README change
