@@ -254,3 +254,32 @@ household is a setting:
 The test for "configurable" is not that the field exists: it is that changing it changes behaviour on
 the same build. W3 carries that as an acceptance criterion (same build, different language), and W4/W5
 carry it for the library paths and the API credentials.
+
+## AI ownership and supervision (principal, 2026-12-11)
+
+**Engram makes every AI call itself.** The AI configuration lives in Engram's `AppConfig` —
+`ai_provider`, `ai_api_key`, `ai_model`, `ai_local_base_url`, `ai_custom_base_url`,
+`ai_identification_enabled`, `ai_episode_matching_enabled` (`backend/app/models/app_config.py:224-248`)
+— and Engram's own client issues the request (`core/ai_client.py`, consumed by
+`matcher/llm_episode_matcher.py`, `services/identification_coordinator.py`,
+`services/matching_coordinator.py`, `services/trash_sweeper.py`). Nothing proxies an AI call through
+Hermes, and no second copy of the key exists for pipeline use. This is already true in the code; it is
+written down here so no future work item reintroduces a middleman.
+
+**Hermes supervises.** Its role is to audit finished jobs against the artefacts and file an issue when
+the result is unsatisfactory — one issue per defect class, with the job id, both artefacts and what
+would prove a fix. No silent repairs: the artefact is evidence, the issue is the remedy.
+
+| Audit check | Passing evidence |
+|---|---|
+| identity | title, year, season/episode and TMDB id match the disc |
+| integrity | published bytes match the marker's `published.sha256` (#21) — the publisher checks size only today |
+| language | target-language sidecar present and non-empty, or a recorded reason (#18) |
+| completeness | feature plus held extras present, nothing from `_discarded/`, no duplicate title or episode |
+| placement | configured naming; TV extras under `<series>/featurettes/` (#23) |
+| stalls | no job parked past its window in review, `awaiting_encode` or `encoding` (#30 for TV holds) |
+| encoder | class recorded equals class produced; no zero-byte or oversized output |
+
+Supervision is read-only by design: it may gather evidence and report, and may repeat operational
+recovery the principal has standing permission for (restart the container, clear a wedged encode,
+re-run a job) — but it never edits library content to make a result look right.
