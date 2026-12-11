@@ -514,6 +514,7 @@ Two discs measured, and the first rule tried was wrong:
 | EYES_WIDE_SHUT (HDMV) | 26 | 8 | 259 KiB | 1,362 MiB (17 clips) | **193 MiB** (13 clips) | 35,730 MiB |
 | THE MATRIX RESURRECTIONS (BD-J) | 65 | 26 | 7.4 MiB (JAR 3.3, AUXDATA 3.8) | 8,120 MiB (48 clips) | **269 MiB** (16 clips) | 43,920 MiB |
 | BARRY LYNDON (HDMV) | 39 | 0 | 279 KiB (META 122) | 310 MiB (41 clips) | **112 MiB** (39 clips) | 36,620 MiB |
+| THE ANIMATRIX (HDMV, anthology) | 93 | 52 | 377 KiB | 28,290 MiB (42 clips) | **60 MiB** (7 clips) | 36,600 MiB |
 
 The naive "short playlist" rule swept in the bonus featurettes that are also short (a 402 MiB clip on
 the first disc, 8.1 GiB — a fifth of the disc — on the second), for material the rip already has. The
@@ -552,6 +553,17 @@ content in more than one language"* — the specific decision the plan deferred 
 copies, or keep the household language). It also shows the guard working: t02 has no audio languages and
 t03's tracks are all English, so neither is dragged into a variant group. Verified through the deployed
 join code (`title_infos` → `mark_language_variants`), not by inspection.
+
+**And it is noisy on a multi-edition anthology (THE ANIMATRIX, job 45).** 57 titles, 93 playlists, **52
+fragments**, 57/57 mapped with exact durations — the fragment logic held at the top of its range. But the
+disc ships each short twice (a ten-track international edition and a six-track one), so the variant rule
+finds **ten** groups: (1,12) (13,22) (14,23) … (21,30), each a pair of the same short in different audio
+sets. The rule is technically right and practically noisy: a review that lists ten "pick the copy to keep"
+decisions on one anthology disc is not the experience intended. This is decision 1 of the plan, now with
+measurements behind it — across four discs the rule fires 0, 0, 1 and 10 times. The options are to accept
+the noise, to fire only when the household's languages are actually at stake, or to keep
+`language_variant_of` as annotation without holding the disc for review. **Not decided; recorded here so
+the choice is made on evidence.**
 
 ---
 
