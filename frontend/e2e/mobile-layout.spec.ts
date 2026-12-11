@@ -17,7 +17,7 @@ const PATHS = {
 // The BUTTON that opens the phone menu (the sheet, `sv-mobile-menu`, only exists while open).
 const MOBILE_MENU = "sv-menu-btn";
 // Routes still broken on phone. Each fix task removes its name; test.fail() then forces it.
-const KNOWN_BROKEN = new Set<string>(["topbar-tap", "settings"]);
+const KNOWN_BROKEN = new Set<string>(["topbar-tap"]);
 
 test.use({ viewport: PHONE });
 
