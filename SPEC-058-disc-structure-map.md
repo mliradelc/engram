@@ -554,8 +554,8 @@ copies, or keep the household language). It also shows the guard working: t02 ha
 t03's tracks are all English, so neither is dragged into a variant group. Verified through the deployed
 join code (`title_infos` → `mark_language_variants`), not by inspection.
 
-**And it is noisy on a multi-edition anthology (THE ANIMATRIX, job 45).** 57 titles, 93 playlists, **52
-fragments**, 57/57 mapped with exact durations — the fragment logic held at the top of its range. But the
+**And it is noisy on a multi-edition anthology (THE ANIMATRIX, job 45).** 57 titles, 93 playlists,
+**52 fragments**, 57/57 mapped with exact durations — the fragment logic held at the top of its range. But the
 disc ships each short twice (a ten-track international edition and a six-track one), so the variant rule
 finds **ten** groups: (1,12) (13,22) (14,23) … (21,30), each a pair of the same short in different audio
 sets. The rule is technically right and practically noisy: a review that lists ten "pick the copy to keep"
@@ -564,6 +564,20 @@ measurements behind it — across four discs the rule fires 0, 0, 1 and 10 times
 the noise, to fire only when the household's languages are actually at stake, or to keep
 `language_variant_of` as annotation without holding the disc for review. **Not decided; recorded here so
 the choice is made on evidence.**
+
+**Phase 3 measured early (DIE MAUS SPOTS NON-STOP, job 39 — a DVD).** Included because the fail-soft path
+and the DVD budget were both unknown:
+
+* `VIDEO_TS` holds 34 files / 7.37 GiB. The `.IFO` program-chain tables are **282 KiB** across 9 files,
+  and there is exactly one menu VOB (`VTS_03_0.VOB`, **2.2 MiB**) — so a Phase-3 menu capture would copy
+  **2.5 MiB of 7.37 GiB**, 0.03 % of the disc.
+* On a DVD, MakeMKV reports **no source file name at all** (`source_filename` is empty for all 12 titles);
+  the only structure it gives is `segment_map` as DVD *cell* ranges (`1-16,17-32,…`). The Phase-3 join
+  therefore has to come from the IFO program-chain table, not from a filename, which confirms the plan's
+  premise rather than assuming it.
+* Fail-soft proven end-to-end through the deployed code: `capture_for_job(39, [])` mounted the disc, found
+  no `BDMV`, logged `Disc structure unavailable for job 39 (tried: mounted disc at /mnt/engram-disc)`,
+  returned **0 rows**, and left the job untouched.
 
 ---
 
