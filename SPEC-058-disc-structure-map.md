@@ -158,8 +158,34 @@ one of its clips, a bare `.m2ts` title of one of its clips, or a clip of a playl
 from. Taking the source plan's wording literally ("the first clip id equals the `source_filename`
 stem") would mark every ripped playlist as a lost title — do not.
 
+**C10 — the migration check needs a schema, and the setting is `DATABASE_URL`.** There is no
+`ENGRAM_DB` setting (`Settings.database_url` reads `DATABASE_URL`). `alembic upgrade head` on a
+*empty* database fails at revision `bdedeca4d1be` (`NoSuchTableError: disc_titles`) because the
+baseline revision is a no-op and the app's startup creates tables first. To verify a revision:
+build the schema, `alembic stamp <parent>`, `upgrade head`, `downgrade -1`, `upgrade head` — on a
+temp database file. Follow the existing revision style, including the `table_exists` /
+`index_exists` guards from `app.migration_guards` (Stage 2's `de8604d8f3f7` is the model to copy).
+
+**C11 — `backup_reconcile.py` is not a session template.** It is pure functions. Copy the synchronous
+session pattern from `backend/app/services/config_service.py` instead.
+
+**C12 — `capture()` takes a *synchronous* `sqlmodel.Session`,** because the call sites hold an
+`AsyncSession` and an async session cannot be used from `asyncio.to_thread`. The hook must open
+`Session(_get_sync_engine())` inside the thread; do not pass the caller's async session through.
+
+**C13 — clip fallback joins only on an exact clip set.** A title that is not ripped from a playlist
+maps onto a playlist only when that playlist plays *exactly* its clips (bare `.m2ts` stem plus segment
+map). "First playlist that contains the clip" would label a play-all as one episode. A bare
+`00002.m2ts` never joins playlist `00002`. Each playlist names at most one title, each title at most
+one playlist, and a stem join takes precedence over a clip join.
+
+**C14 — `reset-all-jobs` must clear the new rows too.** The debug route deletes jobs and titles but
+not `DiscPlaylist`; foreign keys are not enforced and SQLite can reuse a job id, so a later job could
+inherit stale rows. Add `DiscPlaylist` to that route's deletions in Stage 4.
+
 **If you find any other claim in this spec or in the source plan that the code contradicts, correct it,
 say so explicitly in your report, and continue — do not silently work around it.**
+
 
 ---
 
