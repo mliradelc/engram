@@ -23,8 +23,13 @@ MPLS layout (libbluray ``mpls_parse.c``):
 from __future__ import annotations
 
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.core.analyst import TitleInfo
 
 TICKS_PER_SECOND = 45000
 
@@ -198,3 +203,126 @@ def read_bdmv(root: Path) -> DiscStructure | None:
     if not playlists:
         return None
     return DiscStructure(source="bdmv", playlists=mark_redundant(playlists))
+
+
+# --- titles against the structure -------------------------------------------
+
+# MakeMKV's source file (TINFO 16) for a Blu-ray title: the playlist it was
+# ripped from, or a bare clip.
+_PLAYLIST_SUFFIX = ".mpls"
+_CLIP_SUFFIX = ".m2ts"
+
+
+@dataclass(frozen=True)
+class LanguageVariant:
+    """Titles carrying the same content with different audio languages.
+
+    Members are in title-index order; ``languages[i]`` is the audio stream
+    languages of ``title_indices[i]`` as the scan reported them.
+    """
+
+    title_indices: tuple[int, ...]
+    languages: tuple[tuple[str | None, ...], ...]
+
+
+def _is_blu_ray_title(t: TitleInfo) -> bool:
+    return t.source_filename.lower().endswith((_PLAYLIST_SUFFIX, _CLIP_SUFFIX))
+
+
+def _segment_clips(t: TitleInfo) -> frozenset[str]:
+    """A Blu-ray title's clip ids from its segment map ("1,2" or "1-3,7").
+
+    Only Blu-ray segment maps name disc-global clips; a DVD's lists cells local
+    to its own program chain (#634), so DVD titles get an empty set. Malformed
+    maps also give an empty set.
+    """
+    if not _is_blu_ray_title(t):
+        return frozenset()
+    clips: set[str] = set()
+    for part in t.segment_map.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                lo, hi = part.split("-", 1)
+                numbers = range(int(lo), int(hi) + 1)
+            else:
+                numbers = range(int(part), int(part) + 1)
+        except ValueError:
+            return frozenset()
+        clips.update(f"{n:05d}" for n in numbers)
+    return frozenset(clips)
+
+
+def _variant_key(t: TitleInfo) -> tuple:
+    clips = _segment_clips(t)
+    if clips:
+        return ("clips", clips)
+    return ("runtime", round(t.duration_seconds / 2))
+
+
+def _language_set(t: TitleInfo) -> frozenset[str]:
+    return frozenset(lang for lang in t.audio_languages if lang)
+
+
+def find_language_variants(titles: Sequence[TitleInfo]) -> list[LanguageVariant]:
+    """Group titles that are one content in several audio languages.
+
+    Content is the Blu-ray clip set when the segment map names one, else the
+    runtime to within about two seconds. A group is a variant only when its
+    members carry at least two different non-empty audio-language sets, so
+    duplicates in the same language (or untagged audio) are left alone.
+    """
+    groups: dict[tuple, list[TitleInfo]] = {}
+    for t in titles:
+        groups.setdefault(_variant_key(t), []).append(t)
+
+    variants: list[LanguageVariant] = []
+    for members in groups.values():
+        distinct = {_language_set(t) for t in members} - {frozenset()}
+        if len(distinct) < 2:
+            continue
+        ordered = sorted(members, key=lambda t: t.index)
+        variants.append(
+            LanguageVariant(
+                title_indices=tuple(t.index for t in ordered),
+                languages=tuple(tuple(t.audio_languages) for t in ordered),
+            )
+        )
+    return sorted(variants, key=lambda v: v.title_indices)
+
+
+def coverage_gaps(
+    structure: DiscStructure, titles: Sequence[TitleInfo], min_seconds: int = 300
+) -> list[PlaylistInfo]:
+    """Playlists with real content that no scanned title accounts for.
+
+    A playlist is covered when a title was ripped from it (source ``NNNNN.mpls``)
+    or when any of its clips is a title's bare clip (``NNNNN.m2ts``), lies in a
+    Blu-ray title's segment map, or is played by a playlist a title was ripped
+    from. Fragments (``redundant_of``) and playlists shorter than
+    ``min_seconds`` are never gaps. Returned in structure order.
+    """
+    by_id = {p.playlist_id: p for p in structure.playlists}
+    covered_playlists: set[str] = set()
+    covered_clips: set[str] = set()
+    for t in titles:
+        source = Path(t.source_filename)
+        suffix = source.suffix.lower()
+        if suffix == _PLAYLIST_SUFFIX:
+            covered_playlists.add(source.stem)
+            if source.stem in by_id:
+                covered_clips.update(by_id[source.stem].clip_ids)
+        elif suffix == _CLIP_SUFFIX:
+            covered_clips.add(source.stem)
+        covered_clips.update(_segment_clips(t))
+
+    return [
+        p
+        for p in structure.playlists
+        if not p.is_redundant
+        and p.duration_seconds >= min_seconds
+        and p.playlist_id not in covered_playlists
+        and not covered_clips.intersection(p.clip_ids)
+    ]
