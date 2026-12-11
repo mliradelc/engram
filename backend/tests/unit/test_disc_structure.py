@@ -10,9 +10,15 @@ declared length still covers.
 import struct
 from pathlib import Path
 
+from app.core.analyst import TitleInfo
 from app.core.disc_structure import (
     TICKS_PER_SECOND,
+    DiscStructure,
+    LanguageVariant,
     PlaylistInfo,
+    coverage_gaps,
+    find_language_variants,
+    mark_redundant,
     parse_mpls_bytes,
     read_bdmv,
 )
@@ -242,3 +248,265 @@ def test_read_bdmv_with_only_unreadable_playlists_is_none(tmp_path):
 
 def test_read_bdmv_on_a_missing_root_is_none(tmp_path):
     assert read_bdmv(tmp_path / "nowhere") is None
+
+
+# --- mark_redundant (fragment tagging) -------------------------------------
+
+
+def _pl(playlist_id: str, *clips: str, seconds: int = 1300, redundant_of=None) -> PlaylistInfo:
+    return PlaylistInfo(
+        playlist_id=playlist_id,
+        duration_seconds=seconds,
+        clip_ids=tuple(clips),
+        redundant_of=redundant_of,
+    )
+
+
+def _by_id(playlists: list[PlaylistInfo]) -> dict[str, str | None]:
+    return {p.playlist_id: p.redundant_of for p in playlists}
+
+
+def test_episodes_inside_a_play_all_are_tagged_and_the_play_all_is_not():
+    marked = mark_redundant(
+        [
+            _pl("00001", "00011"),
+            _pl("00002", "00012"),
+            _pl("00003", "00013"),
+            _pl("00010", "00011", "00012", "00013", seconds=3900),
+        ]
+    )
+
+    assert _by_id(marked) == {
+        "00001": "00010",
+        "00002": "00010",
+        "00003": "00010",
+        "00010": None,
+    }
+    assert [p.is_redundant for p in marked] == [True, True, True, False]
+
+
+def test_a_run_must_be_contiguous_and_in_order():
+    marked = mark_redundant(
+        [
+            _pl("00001", "00011", "00013"),  # skips 00012
+            _pl("00002", "00013", "00012"),  # reversed
+            _pl("00010", "00011", "00012", "00013", seconds=3900),
+        ]
+    )
+
+    assert _by_id(marked) == {"00001": None, "00002": None, "00010": None}
+
+
+def test_two_playlists_playing_the_same_run_tag_neither():
+    marked = mark_redundant([_pl("00800", "00005"), _pl("00801", "00005")])
+
+    assert _by_id(marked) == {"00800": None, "00801": None}
+
+
+def test_a_chain_names_the_longest_playlist_and_never_tags_it():
+    marked = mark_redundant(
+        [
+            _pl("00001", "00011"),
+            _pl("00002", "00011", "00012", seconds=2600),
+            _pl("00003", "00011", "00012", "00013", seconds=3900),
+        ]
+    )
+
+    assert _by_id(marked) == {"00001": "00003", "00002": "00003", "00003": None}
+
+
+def test_mark_redundant_recomputes_a_stale_tag_and_keeps_input_order():
+    marked = mark_redundant([_pl("00002", "00012", redundant_of="00099"), _pl("00001", "00011")])
+
+    assert [p.playlist_id for p in marked] == ["00002", "00001"]
+    assert _by_id(marked) == {"00002": None, "00001": None}
+
+
+def test_read_bdmv_tags_fragments(tmp_path):
+    _write_playlist(tmp_path, "00001", _mpls([_seconds("00011", 0, 1300)]))
+    _write_playlist(
+        tmp_path, "00010", _mpls([_seconds("00011", 0, 1300), _seconds("00012", 0, 1300)])
+    )
+
+    structure = read_bdmv(tmp_path)
+
+    assert structure is not None
+    assert _by_id(structure.playlists) == {"00001": "00010", "00010": None}
+    assert structure.by_clip("00012").playlist_id == "00010"
+    assert structure.by_clip("00099") is None
+
+
+# --- find_language_variants ------------------------------------------------
+
+
+def _title(
+    index: int,
+    *,
+    seconds: int = 5400,
+    source: str = "",
+    segments: str = "",
+    audio: list[str | None] | None = None,
+) -> TitleInfo:
+    return TitleInfo(
+        index=index,
+        duration_seconds=seconds,
+        size_bytes=30_000_000_000,
+        chapter_count=24,
+        source_filename=source,
+        segment_map=segments,
+        audio_languages=list(audio or []),
+    )
+
+
+def test_same_clips_different_audio_is_one_language_variant():
+    titles = [
+        _title(0, source="00800.mpls", segments="1,2", audio=["eng"]),
+        _title(1, source="00801.mpls", segments="1,2", audio=["deu"]),
+    ]
+
+    assert find_language_variants(titles) == [
+        LanguageVariant(title_indices=(0, 1), languages=(("eng",), ("deu",)))
+    ]
+
+
+def test_same_content_and_same_languages_is_no_variant():
+    titles = [
+        _title(0, source="00800.mpls", segments="1,2", audio=["eng", "deu"]),
+        _title(1, source="00801.mpls", segments="1,2", audio=["deu", "eng"]),
+    ]
+
+    assert find_language_variants(titles) == []
+
+
+def test_unrelated_runtimes_are_no_variant():
+    titles = [
+        _title(0, seconds=5400, audio=["eng"]),
+        _title(1, seconds=1320, audio=["deu"]),
+    ]
+
+    assert find_language_variants(titles) == []
+
+
+def test_different_clips_with_different_audio_are_no_variant():
+    titles = [
+        _title(0, source="00800.mpls", segments="1,2", audio=["eng"]),
+        _title(1, source="00801.mpls", segments="3,4", audio=["deu"]),
+    ]
+
+    assert find_language_variants(titles) == []
+
+
+def test_without_a_segment_map_matching_runtime_is_the_content_key():
+    titles = [
+        _title(0, seconds=5400, audio=["eng"]),
+        _title(1, seconds=5400, audio=["fre"]),
+        _title(2, seconds=600, audio=["eng"]),
+    ]
+
+    assert find_language_variants(titles) == [
+        LanguageVariant(title_indices=(0, 1), languages=(("eng",), ("fre",)))
+    ]
+
+
+def test_dvd_cell_maps_are_not_a_content_key():
+    """DVD segment maps are cell numbers local to each title (#634)."""
+    titles = [
+        _title(0, seconds=1320, segments="3,4,5,6", audio=["eng"]),
+        _title(1, seconds=2700, segments="3,4,5,6", audio=["deu"]),
+    ]
+
+    assert find_language_variants(titles) == []
+
+
+def test_untagged_audio_does_not_make_a_variant():
+    titles = [
+        _title(0, source="00800.mpls", segments="1", audio=["eng"]),
+        _title(1, source="00801.mpls", segments="1", audio=[]),
+        _title(2, source="00802.mpls", segments="1", audio=[None, "eng"]),
+    ]
+
+    assert find_language_variants(titles) == []
+
+
+def test_a_variant_group_keeps_every_member_with_its_stream_languages():
+    titles = [
+        _title(3, source="00801.mpls", segments="1", audio=["deu", None]),
+        _title(1, source="00800.mpls", segments="1", audio=["eng"]),
+        _title(2, source="00001.m2ts", segments="1", audio=["eng"]),
+    ]
+
+    assert find_language_variants(titles) == [
+        LanguageVariant(
+            title_indices=(1, 2, 3),
+            languages=(("eng",), ("eng",), ("deu", None)),
+        )
+    ]
+
+
+def test_a_single_title_is_no_variant():
+    assert find_language_variants([_title(0, audio=["eng"])]) == []
+    assert find_language_variants([]) == []
+
+
+# --- coverage_gaps ---------------------------------------------------------
+
+
+def _structure(*playlists: PlaylistInfo) -> DiscStructure:
+    return DiscStructure(source="bdmv", playlists=list(playlists))
+
+
+def test_a_long_playlist_with_no_ripped_title_is_a_gap():
+    lost = _pl("00200", "00010", seconds=2580)
+    structure = _structure(_pl("00800", "00001", seconds=5400), lost)
+    titles = [_title(0, source="00001.m2ts", segments="1")]
+
+    assert coverage_gaps(structure, titles, min_seconds=300) == [lost]
+
+
+def test_fragments_short_playlists_and_known_clips_are_not_gaps():
+    structure = _structure(
+        _pl("00001", "00011", seconds=1300, redundant_of="00010"),  # fragment
+        _pl("00010", "00011", "00012", seconds=2600),  # clip 00012 is a ripped title
+        _pl("00300", "00030", seconds=120),  # menu loop / trailer
+        _pl("00400", "00040", seconds=1300),  # ripped as a bare clip
+    )
+    titles = [
+        _title(0, source="00012.m2ts", segments="12"),
+        _title(1, source="00040.m2ts", segments="40"),
+    ]
+
+    assert coverage_gaps(structure, titles, min_seconds=300) == []
+
+
+def test_a_title_ripped_from_a_playlist_covers_that_playlist():
+    """MakeMKV's source file for a Blu-ray title is usually the .mpls itself."""
+    structure = _structure(
+        _pl("00800", "00001", "00002", seconds=5400),
+        _pl("00801", "00002", "00001", seconds=5400),  # same clips, another order
+    )
+    titles = [_title(0, source="00800.mpls")]
+
+    assert coverage_gaps(structure, titles) == []
+
+
+def test_a_titles_segment_map_covers_its_clips():
+    structure = _structure(_pl("00500", "00030", seconds=1300))
+    titles = [_title(0, source="00900.mpls", segments="29-31")]
+
+    assert coverage_gaps(structure, titles) == []
+
+
+def test_min_seconds_is_inclusive_and_defaults_to_five_minutes():
+    edge = _pl("00200", "00010", seconds=300)
+    short = _pl("00201", "00011", seconds=299)
+    structure = _structure(edge, short)
+
+    assert coverage_gaps(structure, []) == [edge]
+    assert coverage_gaps(structure, [], min_seconds=1000) == []
+
+
+def test_dvd_cell_maps_do_not_cover_blu_ray_clips():
+    structure = _structure(_pl("00200", "00003", seconds=2580))
+    titles = [_title(0, source="", segments="3,4,5,6")]
+
+    assert coverage_gaps(structure, titles) == [structure.playlists[0]]
