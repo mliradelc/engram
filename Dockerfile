@@ -114,6 +114,12 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then arch_pkgs="libigdgmm12"; else arch_pkgs
         libexpat1-dev \
         libavcodec-dev \
         zlib1g-dev \
+        tesseract-ocr \
+        tesseract-ocr-spa \
+        tesseract-ocr-deu \
+        tesseract-ocr-fra \
+        tesseract-ocr-ita \
+        tesseract-ocr-jpn \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the pinned Ubuntu iHD 26.1.2 driver (see rationale above). dpkg-deb
