@@ -581,6 +581,39 @@ and the DVD budget were both unknown:
 
 ---
 
+## 8b. Phase-2 extraction — proven on both menu systems (2026-12-11)
+
+The question that decided whether Phase 2 was feasible at all — *can a menu be turned into pixels on
+this host?* — is answered yes, twice, with no player in the loop:
+
+| Disc | Menu system | Route | Evidence |
+|---|---|---|---|
+| EYES_WIDE_SHUT | HDMV (28 HDMV titles, 0 BD-J) | `bd_register_overlay_proc` → IG RLE → PNG | `IG:INIT 1 / DRAW 16 / FLUSH 2`, tesseract read every label |
+| THE MATRIX RESURRECTIONS | BD-J (0 HDMV, 3 BD-J) | `bd_register_argb_overlay_proc` → ARGB → PNG | `ARGB INIT/DRAW/FLUSH` ×53 at ~24 s and ~50 MB, labels read |
+
+The renderer is ~450 lines of Python `ctypes` against the `libbluray.so.2` the image already carries.
+`bd_menu_call(bd, pts)` always opens the Top Menu (the second argument is a resume position, not a
+menu id) and must be called **after** first-play has started a playlist, or libbluray answers
+`no valid title selected`.
+
+Things that turned out **not** to be needed, each disproved by a run rather than by argument: an
+application ARGB buffer (`NULL` is fine), an X server or window manager (identical frames with Xvfb
+killed), and VLC/mpv/ffmpeg. The `BDRootWindow: sync(): not visible` line is a shutdown artefact and
+must not be read as the failure — the real one is `BDFileSystem: Hooking FileSystem class failed:
+NoSuchFieldException: fs`, which is **libbluray 1.3.4 against JDK 21**. With **Temurin 17** the hook
+works and BD-J paints.
+
+Dependency delta over the runtime image: the two libbluray BD-J jars (840 KB), a Temurin 17 JRE
+(136 MB) and `libxtst6`. Decryption is MakeMKV's `libmmbd` symlinked as libaacs/libbdplus, plus one
+`makemkvcon -r info` warm-up in the same container and `HOME` before libbluray opens the disc — without
+it: `aacs_open() failed: -1`.
+
+Still open for Phase 2, and not extraction: what a label *means* (which playlist a "Scene Selections"
+entry plays), and whether a BD-J menu's labels are worth the 136 MB JRE for discs that also carry
+HDMV-parseable structure.
+
+---
+
 ## 9. Gates — what "done" means for each stage
 
 | Gate | Command | Expected |
