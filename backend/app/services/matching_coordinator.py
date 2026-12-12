@@ -13,7 +13,7 @@ import time
 import weakref
 from collections import defaultdict
 from collections.abc import Coroutine
-from datetime import UTC
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -40,7 +40,7 @@ from app.core.episode_runtime import (
 from app.core.errors import MatchingError
 from app.core.languages import language_name
 from app.core.log_context import job_log_context
-from app.core.match_language import match_language_context
+from app.core.match_language import current_match_language, match_language_context
 from app.core.security import sanitize_log_value
 from app.database import async_session
 from app.matcher.audio_streams import (
@@ -590,6 +590,49 @@ def _may_fingerprint(plan: AudioPlan) -> bool:
     the dub's fingerprint under an episode every lookup sends English for (#241).
     """
     return follows_auto_pick(plan)
+
+
+def _chromaprint_is_current(title: "DiscTitle", file_path: Path) -> bool:
+    """Whether the stored fingerprint was taken from this file as it now stands.
+
+    The conflict ladder re-matches a track several times, and every pass that lands
+    MATCHED reached the extraction again: a DTS-HD track costs a full ffmpeg decode
+    each time (#976). A file written after the extraction (a re-rip under the same
+    name) is fingerprinted afresh.
+    """
+    extracted_at = getattr(title, "chromaprint_extracted_at", None)
+    if not (getattr(title, "chromaprint_blob", None) and extracted_at):
+        return False
+    if extracted_at.tzinfo is None:  # SQLite hands datetimes back naive
+        extracted_at = extracted_at.replace(tzinfo=UTC)
+    try:
+        modified = datetime.fromtimestamp(file_path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return False
+    return modified <= extracted_at
+
+
+def _chromaprint_skip_reason(
+    title: "DiscTitle",
+    file_path: Path,
+    *,
+    pseudonym: str | None,
+    contributions_enabled: bool,
+) -> str | None:
+    """Why the whole-file chromaprint is not taken now, or None to take it (#976).
+
+    The fingerprint's only readers are the contribution enqueue after a match and
+    the re-contribution after a review correction, so taking one that can never be
+    uploaded ties up a match slot for nothing. A track refused for contribution as
+    matched (conjoined, half-hour numbered) is still fingerprinted: a reviewer may
+    correct it to one episode, and the re-contribution needs the fingerprint.
+    """
+    # A set pseudonym is what both readers check (startup replaces an invalid one).
+    if not contributions_enabled or not pseudonym:
+        return "fingerprint contributions are off"
+    if _chromaprint_is_current(title, file_path):
+        return "this file is already fingerprinted"
+    return None
 
 
 def _apply_language_review(title: "DiscTitle") -> bool:
@@ -1622,8 +1665,16 @@ class MatchingCoordinator:
             if not ai_is_configured(config.ai_provider, config.ai_api_key):
                 return None
 
-            from app.matcher.embedded_subtitles import extract_on_disc_dialogue
+            from app.matcher.embedded_subtitles import (
+                extract_on_disc_dialogue,
+                ffprobe_path_for,
+            )
             from app.matcher.llm_episode_matcher import MIN_TRANSCRIPT_CHARS
+
+            # The user's ffmpeg, not the bare name: on Windows/macOS it is often
+            # configured or detected off PATH, where the extraction would fail
+            # silently. ffprobe is taken from its directory.
+            ffmpeg_path = await _resolve_ffmpeg_path(getattr(config, "ffmpeg_path", None))
 
             # Extraction runs ffmpeg/tesseract and can write hundreds of PNGs:
             # bound it by max_concurrent_matches like any other match work. The
@@ -1634,24 +1685,33 @@ class MatchingCoordinator:
                     await self._match_semaphore.acquire()
                     acquired = True
                 dialogue = await asyncio.to_thread(
-                    extract_on_disc_dialogue, file_path, min_chars=MIN_TRANSCRIPT_CHARS
+                    extract_on_disc_dialogue,
+                    file_path,
+                    ffmpeg_path=ffmpeg_path or "ffmpeg",
+                    ffprobe_path=ffprobe_path_for(ffmpeg_path),
+                    min_chars=MIN_TRANSCRIPT_CHARS,
+                    language_hint=current_match_language(),
                 )
             finally:
                 if acquired and self._match_semaphore is not None:
                     self._match_semaphore.release()
         except Exception as e:  # extraction is best-effort; today's path follows
             logger.warning(
-                f"[MATCH] Title {title_id} (Job {job_id}): on-disc subtitle extraction "
-                f"failed: {type(e).__name__}"
+                f"[MATCH] Title {sanitize_log_value(title_id)} "
+                f"(Job {sanitize_log_value(job_id)}): on-disc subtitle extraction "
+                f"failed: {sanitize_log_value(type(e).__name__)}"
             )
             return None
         if dialogue is None or len(dialogue.text) < MIN_TRANSCRIPT_CHARS:
             return None
 
         logger.info(
-            f"[MATCH] Title {title_id} (Job {job_id}): read {len(dialogue.text)} chars of "
-            f"dialogue from embedded subtitle stream {dialogue.stream_index} "
-            f"({dialogue.codec_name}, {dialogue.method})."
+            f"[MATCH] Title {sanitize_log_value(title_id)} "
+            f"(Job {sanitize_log_value(job_id)}): read {len(dialogue.text)} chars of "
+            f"dialogue from embedded subtitle stream "
+            f"{sanitize_log_value(dialogue.stream_index)} "
+            f"({sanitize_log_value(dialogue.codec_name)}, "
+            f"{sanitize_log_value(dialogue.method)})."
         )
         enriched = await self._llm_fallback_without_subtitles(
             job_id, title_id, file_path, series_name, season, transcript=dialogue.text
@@ -2467,15 +2527,29 @@ class MatchingCoordinator:
 
                     # Phase 1: extract chromaprint fingerprint (best-effort; failure does not block match)
                     try:
-                        from datetime import datetime
-
                         from app.matcher.chromaprint_extractor import ChromaprintExtractor
                         from app.services.config_service import get_config
 
                         cfg = await get_config()
-                        fpcalc_path = await _resolve_fpcalc_path(cfg.fpcalc_path)
-                        fingerprint_plan = await asyncio.to_thread(_plan_file_audio, file_path)
-                        if fpcalc_path and not _may_fingerprint(fingerprint_plan):
+                        skip_reason = _chromaprint_skip_reason(
+                            title,
+                            file_path,
+                            pseudonym=cfg.contribution_pseudonym,
+                            contributions_enabled=cfg.enable_fingerprint_contributions,
+                        )
+                        fpcalc_path = (
+                            None if skip_reason else await _resolve_fpcalc_path(cfg.fpcalc_path)
+                        )
+                        fingerprint_plan = (
+                            await asyncio.to_thread(_plan_file_audio, file_path)
+                            if fpcalc_path
+                            else None
+                        )
+                        if skip_reason:
+                            logger.debug(
+                                f"Skipping chromaprint for title {title.id}: {skip_reason}"
+                            )
+                        elif fpcalc_path and not _may_fingerprint(fingerprint_plan):
                             logger.info(
                                 f"Skipping chromaprint for title {title.id}: the disc's "
                                 "default audio is not the stream matching used"

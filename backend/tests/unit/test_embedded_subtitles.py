@@ -186,7 +186,9 @@ class TestExtractOnDiscDialogue:
         fake = _install(
             monkeypatch,
             FakeTools(
-                probe=_probe_json({"index": 4, "codec_name": "hdmv_pgs_subtitle"}),
+                probe=_probe_json(
+                    {"index": 4, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "spa"}}
+                ),
                 frames=0,
             ),
         )
@@ -310,7 +312,12 @@ class TestExtractOnDiscDialogue:
         assert extract_on_disc_dialogue(tmp_path / "ep.mkv") is not None
         _install(
             monkeypatch,
-            FakeTools(probe=_probe_json({"index": 4, "codec_name": "dvd_subtitle"}), frames=40),
+            FakeTools(
+                probe=_probe_json(
+                    {"index": 4, "codec_name": "dvd_subtitle", "tags": {"language": "spa"}}
+                ),
+                frames=40,
+            ),
         )
         assert extract_on_disc_dialogue(tmp_path / "ep.mkv") is not None
 
@@ -416,9 +423,10 @@ class TestOcrLanguageSelection:
         assert ocr_calls, "an untagged German disc must still be OCR'd"
         assert all(c[c.index("-l") + 1] == "deu" for c in ocr_calls)
 
-    def test_untagged_track_with_an_unreadable_audio_language_uses_the_default(
+    def test_untagged_track_with_an_unmapped_audio_language_is_skipped(
         self, monkeypatch, tmp_path, fake_tesseract
     ):
+        """Korean audio is known, so Spanish data would be confident garbage."""
         fake = _install(
             monkeypatch,
             FakeTools(
@@ -429,10 +437,10 @@ class TestOcrLanguageSelection:
             ),
         )
 
-        extract_on_disc_dialogue(tmp_path / "ep.mkv")
+        result = extract_on_disc_dialogue(tmp_path / "ep.mkv")
 
-        ocr_calls = fake.ocr_calls()
-        assert all(c[c.index("-l") + 1] == "spa" for c in ocr_calls)
+        assert result is None
+        assert fake.ocr_calls() == []
 
     def test_a_tagged_stream_beats_the_audio_language(self, monkeypatch, tmp_path, fake_tesseract):
         fake = _install(
@@ -462,9 +470,156 @@ class TestOcrLanguageSelection:
             ),
         )
 
-        # An unreadable audio probe must not cost the extraction: it degrades to
-        # the default language and still returns dialogue.
-        result = extract_on_disc_dialogue(tmp_path / "ep.mkv")
+        # An unreadable audio probe must not cost the extraction when the caller
+        # knows the show's language: it degrades to the hint.
+        result = extract_on_disc_dialogue(tmp_path / "ep.mkv", language_hint="es")
         assert result is not None and result.method == "ocr"
         assert all(c[c.index("-l") + 1] == "spa" for c in fake.ocr_calls())
         assert es._probe_audio_language(Path("x.mkv"), "ffprobe", "ep.mkv") is None
+
+    def test_nothing_known_about_the_language_means_no_ocr(
+        self, monkeypatch, tmp_path, fake_tesseract
+    ):
+        """No tag, unreadable audio probe, no hint: never guess a language."""
+        fake = _install(
+            monkeypatch,
+            FakeTools(
+                probe=_probe_json({"index": 4, "codec_name": "dvd_subtitle"}),
+                frames=20,
+                audio_probe="{not json",
+            ),
+        )
+
+        assert extract_on_disc_dialogue(tmp_path / "ep.mkv") is None
+        assert fake.ocr_calls() == []
+
+    def test_language_hint_is_used_when_the_file_has_no_audio_language(
+        self, monkeypatch, tmp_path, fake_tesseract
+    ):
+        fake = _install(
+            monkeypatch,
+            FakeTools(
+                probe=_probe_json({"index": 4, "codec_name": "dvd_subtitle"}),
+                frames=20,
+                langs="eng\nspa\ndeu",
+                audio_probe=_probe_json({"index": 1, "tags": {}}),
+            ),
+        )
+
+        extract_on_disc_dialogue(tmp_path / "ep.mkv", language_hint="de")
+
+        ocr_calls = fake.ocr_calls()
+        assert ocr_calls and all(c[c.index("-l") + 1] == "deu" for c in ocr_calls)
+
+    def test_the_audio_language_outranks_the_show_language(
+        self, monkeypatch, tmp_path, fake_tesseract
+    ):
+        """The file's own audio is evidence about the file; the show's language is not."""
+        fake = _install(
+            monkeypatch,
+            FakeTools(
+                probe=_probe_json({"index": 4, "codec_name": "dvd_subtitle"}),
+                frames=20,
+                langs="eng\nspa\ndeu\nfra",
+                audio_probe=_probe_json({"index": 1, "tags": {"language": "ger"}}),
+            ),
+        )
+
+        extract_on_disc_dialogue(tmp_path / "ep.mkv", language_hint="fr")
+
+        ocr_calls = fake.ocr_calls()
+        assert all(c[c.index("-l") + 1] == "deu" for c in ocr_calls)
+
+    def test_a_stream_in_the_expected_language_is_tried_first(
+        self, monkeypatch, tmp_path, fake_tesseract
+    ):
+        """Commentary tracks can sit before the dialogue; the tag breaks the tie."""
+        fake = _install(
+            monkeypatch,
+            FakeTools(
+                probe=_probe_json(
+                    {"index": 2, "codec_name": "subrip", "tags": {"language": "eng"}},
+                    {"index": 5, "codec_name": "subrip", "tags": {"language": "deu"}},
+                ),
+                srt=_srt(30),
+                audio_probe=_probe_json({"index": 1, "tags": {"language": "ger"}}),
+            ),
+        )
+
+        extract_on_disc_dialogue(tmp_path / "ep.mkv", language_hint="de")
+
+        mapped = [c[c.index("-map") + 1] for c in fake.ffmpeg_calls() if "-map" in c]
+        assert mapped and mapped[0] == "0:5"
+
+
+@pytest.mark.unit
+class TestOcrLanguageMapping:
+    """``_ocr_language``: which traineddata a stream is read with, or none at all."""
+
+    def test_known_but_unmapped_audio_language_skips_the_stream(self):
+        # Korean is a language we can name but cannot read: Spanish data on Korean
+        # subtitles yields confident-looking garbage for the AI matcher.
+        assert es._ocr_language(None, {"eng", "spa"}, audio_language="ko") is None
+
+    def test_mapped_audio_language_is_read_in_that_language(self):
+        assert es._ocr_language(None, {"eng", "spa", "deu"}, audio_language="de") == "deu"
+
+    def test_no_evidence_at_all_reads_nothing(self):
+        # The language is never assumed: no tag, no audio language, no hint.
+        assert es._ocr_language(None, {"eng", "spa"}) is None
+
+    def test_the_hint_is_used_when_the_audio_language_is_unknown(self):
+        assert es._ocr_language(None, {"eng", "spa", "deu"}, hint="de") == "deu"
+
+    def test_the_audio_language_outranks_the_hint(self):
+        assert (
+            es._ocr_language(None, {"eng", "spa", "deu", "fra"}, audio_language="de", hint="fr")
+            == "deu"
+        )
+
+    def test_an_unmapped_hint_reads_nothing(self):
+        assert es._ocr_language(None, {"eng", "spa"}, hint="ko") is None
+
+    def test_mapped_language_without_installed_data_is_skipped(self):
+        assert es._ocr_language(None, {"eng", "spa"}, audio_language="de") is None
+
+    def test_tagged_unmapped_language_is_skipped(self):
+        assert es._ocr_language("ko", {"eng", "spa"}, hint="es") is None
+
+    def test_a_tag_outranks_the_audio_language_and_the_hint(self):
+        assert (
+            es._ocr_language("de", {"eng", "spa", "deu", "fra"}, audio_language="fr", hint="es")
+            == "deu"
+        )
+
+    def test_unknown_inventory_tries_the_mapped_language(self):
+        # A failing tesseract call yields no text; trying beats skipping here.
+        assert es._ocr_language("de", None) == "deu"
+
+
+@pytest.mark.unit
+class TestFfprobeResolution:
+    """ffprobe comes from ffmpeg's directory, or from PATH as before."""
+
+    def test_sibling_ffprobe_is_used(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg"
+        ffmpeg.write_text("")
+        (tmp_path / "ffprobe").write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == str(tmp_path / "ffprobe")
+
+    def test_windows_binary_looks_for_ffprobe_exe(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg.exe"
+        ffmpeg.write_text("")
+        (tmp_path / "ffprobe.exe").write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == str(tmp_path / "ffprobe.exe")
+
+    def test_missing_sibling_degrades_to_the_bare_name(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg"
+        ffmpeg.write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == "ffprobe"
+
+    def test_unresolved_ffmpeg_keeps_the_bare_name(self):
+        assert es.ffprobe_path_for(None) == "ffprobe"

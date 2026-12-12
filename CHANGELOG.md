@@ -13,6 +13,66 @@ All notable changes to Engram will be documented in this file.
 ### Changed
 
 - **The encode timeout is now 24 hours, not 6.** A grainy 1080i Blu-ray source classified `live_action_grainy` encodes with `x265 -crf 21 -preset slow` at roughly 0.09x, so a 48-minute episode needs about 9 hours and a full-length title up to 14. The old 6-hour ceiling killed those runs after all of the work had been spent, leaving nothing to keep. The timeout is a backstop for a wedged ffmpeg rather than a schedule: the encode slot is still held for the whole run, so a genuinely hung encode ties up the encoder until the ceiling fires.
+- A TV disc whose reference subtitles cannot be downloaded can now be identified from its own
+  subtitle track. When the AI episode matcher is enabled and the download failed, Engram reads
+  the dialogue out of the ripped file's first usable subtitle stream — converting text streams
+  with ffmpeg, or OCR'ing DVD VobSub and Blu-ray PGS bitmaps — and hands that text to the AI
+  matcher as its transcript. This reaches discs the English ASR plan refuses, such as a
+  non-English DVD whose only dialogue is in its own subtitles. The text is a query only: it is
+  never written to the reference corpus, the result is always a Review suggestion at 0.0
+  confidence, and when nothing can be read the previous language-refusal and
+  `subtitle_download_failed` behaviour is unchanged. Nothing is assumed about the language: a
+  stream is read in its own tagged language, else in the file's audio language, else in the
+  show's match language, and is skipped rather than OCR'd with unrelated data. Bitmap OCR needs
+  `tesseract`, which only the Docker image installs (Spanish, German, French, Italian, Japanese,
+  Portuguese and Dutch data, plus English from the base package); the Windows and Linux binaries
+  read text subtitle streams but skip OCR unless `tesseract` is on `PATH`.
+
+## [0.47.0] - 2026-12-12
+
+_Highlights: the review page shows which disc a job came from, a Blu-ray that lists an episode twice rips it once and matches in a fraction of the time, a show corrected with Re-identify survives a retry from staging, and a disc that waited in review no longer fails as a stalled rip._
+
+### Added
+
+- The review page now says which disc a job came from. Once a show was detected, the page
+  showed only its name, so several discs of one series waiting in review looked identical
+  and there was no way to tell which season to pick for which. A row of details now sits
+  under the header, and inside the season picker when the season is unknown: the job number,
+  the disc's volume label, the drive (or, for an import, the folder it came from), the disc
+  number, the title count, TheDiscDB's disc code and when the job started. Details a job
+  does not have are left out (#977).
+
+### Fixed
+
+- Matching no longer stalls for minutes per track on discs whose audio fpcalc cannot decode
+  (DTS-HD and similar). Each time a track was re-matched, which happens several times when
+  two tracks land on the same episode, Engram fingerprinted the whole file again through a
+  full ffmpeg decode of about a minute, holding one of the match slots while it ran. A track
+  is now fingerprinted once per ripped file, and only when fingerprint contributions are on.
+  Tracks matched while contributions were off are not fingerprinted later when you turn
+  them on (#976).
+- A TV Blu-ray that lists an episode twice (the playlist and the bare clip it plays, as on
+  Game of Thrones season 1) now rips that episode once. Both copies used to rip, match the
+  same episode and turn into a conflict. The copy with the same clips, or the same length
+  and exact size, is skipped before the rip, keeping the one with chapters; the card says
+  which title it repeats, and it can be un-skipped while the disc is in the drive. Versions
+  with clips of their own, such as commentary cuts, still rip (#975).
+- Skipping a track that has not been ripped yet now sticks. On a busy machine the dashboard
+  could put a skipped track back to SKIP when a refresh that started before the skip
+  finished after it. And a skip landing just as the rip reached that track could be
+  overwritten, so the track ripped anyway (#982).
+- A show corrected with Re-identify keeps its corrected name when the job is retried from
+  staging. Picking a show in the Re-identify window updated the job's TMDB id but not the
+  TMDB name stored with it, so a retry renamed the show back to the wrong first guess
+  (MythBusters became "Manchester City - Season 2004/05") while keeping the right poster.
+  The name now follows the picked id, a retry keeps a title the user corrected, and naming
+  a disc as a different show no longer keeps the old show's TMDB match (#970).
+- A disc that waited in review for longer than the ripping timeout (20 minutes by default)
+  no longer fails as "Ripping stalled — no progress after 1200s" seconds after you confirm
+  it. Re-identifying moved it into ripping without restarting the watchdog's clock, so the
+  watchdog counted the time spent in review as a stalled rip. A job now gets a fresh clock
+  whenever it is found in a different phase from the one its clock was started in (#984).
+
 ## [0.46.2] - 2026-12-05
 
 _Highlights: the MakeMKV Flatpak works on Linux, TheDiscDB episode names stay right when ripping from a backup, an audio match that contradicts TheDiscDB goes to review instead of being filed, the dashboard fits phones held upright, and naming formats no longer leave a stray hyphen._

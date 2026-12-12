@@ -93,6 +93,10 @@ ARG TARGETARCH
 # Pinned by URL + SHA512 from `apt-get download --print-uris` on the CT100 host.
 ARG IHD_DEB_URL=http://archive.ubuntu.com/ubuntu/pool/multiverse/i/intel-media-driver-non-free/intel-media-va-driver-non-free_26.1.2%2bds1-1_amd64.deb
 ARG IHD_DEB_SHA512=2539462eee80c268f5faa6d1b4d062b8a28996878dfa41f97878fe67ab1be88baed6476799882eb95c8ad06fc84f6b10525f6b668faaff5e4938fde6f4d57175
+# tesseract backs the on-disc subtitle fallback (SPEC-052). These are the same
+# languages _TESSERACT_LANGS in app/matcher/embedded_subtitles.py maps (English
+# comes with the base package): a stream in a language without data here is
+# skipped with a warning, so adding an entry there means adding its package here.
 RUN if [ "$TARGETARCH" = "amd64" ]; then arch_pkgs="libigdgmm12"; else arch_pkgs=""; fi \
     && apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
@@ -120,6 +124,8 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then arch_pkgs="libigdgmm12"; else arch_pkgs
         tesseract-ocr-fra \
         tesseract-ocr-ita \
         tesseract-ocr-jpn \
+        tesseract-ocr-por \
+        tesseract-ocr-nld \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the pinned Ubuntu iHD 26.1.2 driver (see rationale above). dpkg-deb
