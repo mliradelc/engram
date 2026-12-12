@@ -1,8 +1,9 @@
 """preferred_audio_languages: empty by default, on a fresh row, through its migration.
 
-SPEC-058 variant policy. Empty is the default because it keeps the behaviour from
-before the setting existed: every language variant among feature candidates is
-held for review.
+SPEC-058 §8a variant policy. Empty is the default. With no movie original language
+known either, it keeps the behaviour from before the setting existed: every
+language variant among feature candidates is held for review; with one, the
+copies are ranked by that language alone.
 """
 
 import importlib

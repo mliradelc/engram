@@ -395,6 +395,32 @@ async def _movie_structure_evidence(session, job_id: int, ripped_titles: list[Di
         return None, None, None
 
 
+async def _movie_original_language(job: DiscJob, config) -> str | None:
+    """The movie's TMDB original language, normalized, recorded on ``job.content_language``.
+
+    Read fresh (TMDB's persistent cache makes it cheap) rather than from the
+    stored value, which a re-identification could have left behind. None when
+    the job has no TMDB id, no key is configured or the lookup fails: the
+    variant ranking then runs on the household preference alone. The caller's
+    session commits the job.
+    """
+    from app.core.match_language import tmdb_language
+    from app.matcher.tmdb_client import fetch_movie_original_language
+
+    api_key = getattr(config, "tmdb_api_key", None)
+    if not job.tmdb_id or not isinstance(api_key, str) or not api_key:
+        return None
+    try:
+        raw = await asyncio.to_thread(fetch_movie_original_language, str(job.tmdb_id), api_key)
+    except Exception as e:  # noqa: BLE001 - the ranking falls back to the preference
+        logger.warning(f"Job {job.id}: movie original language lookup failed: {e}", exc_info=True)
+        return None
+    language = tmdb_language(raw)
+    if language:
+        job.content_language = language
+    return language
+
+
 class JobManager:
     """Manages the lifecycle of disc processing jobs.
 
@@ -5462,6 +5488,9 @@ class JobManager:
 
         With ``session``, the disc's stored playlist map (SPEC-058) is handed to
         the selector as evidence; a job without one decides exactly as before.
+        With a map, the movie's TMDB original language ranks its language
+        variants ahead of ``preferred_audio_languages`` and is persisted on
+        ``job.content_language`` (committed by the caller).
         """
         from app.core.analyst import TitleInfo, select_movie_main_feature
         from app.core.languages import parse_language_list
@@ -5495,6 +5524,9 @@ class JobManager:
             )
             if structure is not None:
                 infos = structure_infos
+        original_language = None
+        if structure is not None:
+            original_language = await _movie_original_language(job, config)
         # isinstance, not getattr alone: a mocked config's missing attribute is a Mock.
         preferred = getattr(config, "preferred_audio_languages", "")
         return select_movie_main_feature(
@@ -5508,6 +5540,7 @@ class JobManager:
             preferred_audio_languages=parse_language_list(
                 preferred if isinstance(preferred, str) else ""
             ),
+            original_language=original_language,
         )
 
     @staticmethod
