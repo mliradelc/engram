@@ -661,8 +661,8 @@ The principal's constraint is an **operating policy, not a service behaviour**: 
 master files, so once a title is filed the library copy is the only copy he intends to hold. The
 service does not enforce that today — the organised lossless rip stays in Engram's staging roots
 (`encode_hook` never touches its source), any `backup_before_rip` copy is never deleted, and with
-`extras_policy=keep` the losing language copy survives as an extra. Step 1 therefore looks for a
-surviving copy that already carries the missing language, and asks for the disc only when none exists.
+`extras_policy=keep` the losing language copy survives as an extra. Before step 1, look for a surviving copy that
+already carries the missing language; ask for the disc only when none exists.
 Nothing below changes what is ripped, filed or deleted on its own: it is opt-in, per title, behind a
 review.
 
@@ -684,9 +684,10 @@ Design, when that task is taken up:
    (`analyst.mark_language_variants`); `DiscPlaylist.mapped_title_index` names each member's playlist.
    Do **not** assume a superset copy exists — §8a's own worked example (a Japanese film's `ja`-only
    copy beating an `en,es` copy) has none, so rip every copy that carries a missing language.
-3. **Read the whole title to staging.** Engram's extractor rips titles, not tracks: it passes `-r`, `NOSCAN`, `--progress` and `--minlength`
+3. **Read the whole title to staging.** Engram's extractor rips titles, not tracks: it passes `-r`, `--noscan`, `--progress` and `--minlength`
    to `makemkvcon` but **no track selection** — MakeMKV's per-title selection is a global default in its
-   `settings.conf`, not a per-run argument, and Engram already writes keys into that file itself. So budget staging for the full title (a 3-hour BD is ~35 GiB — the space gate in SPEC-055
+   `settings.conf`, not a per-run argument, and Engram's only write to that file is its registration key
+   (`app_Key`, `makemkv_registration.py`). So budget staging for the full title (a 3-hour BD is ~35 GiB — the space gate in SPEC-055
    step 3 applies), then delete the temporary rip once the streams are extracted.
 4. **Join losslessly, stream by stream.** Choose the maps from `ffprobe` of both files — one
    `-map 1:a:<n>` per *missing* language and, if wanted, `-map 1:s:<n>` per missing subtitle — with
@@ -706,8 +707,9 @@ Design, when that task is taken up:
    re-publishing are refused outright. The joined file therefore goes through SPEC-055's supersede
    rule (W4, #22): an explicit order, the displaced original archived to `_staging/superseded/<UTC>/`
    first, and an abort before the swap if anything fails. This task **depends on #22**; it must not open
-   a second writer, and it must not route through CT104 — SPEC-055 retires the curator and names two
-   writers as the failure mode that duplicates a whole library.
+   a second writer, and it must not route through CT104 — SPEC-055 retires the curator's writer role in
+   Phase 4 (whether CT104 is retired outright or keeps an audit/translation role is still an open
+   question there), and names two writers as the failure mode that duplicates a whole library.
 6. **Gated, never automatic**: a review naming the tracks to be added, the copy they come from, and the
    second read it costs (a 3-hour film is roughly another 40 minutes of drive time — an estimate, not a
    measurement).
