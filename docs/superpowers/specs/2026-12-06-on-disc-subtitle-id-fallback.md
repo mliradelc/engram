@@ -257,3 +257,25 @@ Implement, run the tests, fix your own failures, then `git add` and `git commit`
 `user.name 'Max'` in the repo before committing. In your final message state: what you
 changed, the exact test commands and their summary lines, and anything in this spec that
 was wrong.
+
+## 11. Review revisions (2026-12-12)
+
+Maintainer review of PR #979 asked for four changes; all are in this PR.
+
+1. **Log injection (CodeQL).** `codec_name` and `method` come from ffprobe's output on
+   the ripped file, so both pass through `sanitize_log_value` (`app/core/security.py`)
+   in the `[MATCH]` log lines, as the rest of the codebase does for disc-derived values.
+2. **Untagged stream, known but unmapped audio language.** §4's language rule is now
+   strict: a stream tagged with a language is read only with that language; an untagged
+   stream is read with the file's audio language when it is one of `_TESSERACT_LANGS`,
+   and is **skipped** when the audio language is known but unmapped (Korean, say). The
+   Spanish default applies only when nothing is known about the language at all —
+   neither tag nor audio language. Tests: `TestOcrLanguageMapping`.
+3. **ffmpeg resolution.** `extract_on_disc_dialogue` no longer relies on the bare names
+   being on `PATH`. Callers pass the configured `ffmpeg_path` (auto-detected when unset)
+   and take `ffprobe` from the same directory via `ffprobe_path_for`, falling back to the
+   bare name when the sibling is absent. Without this the feature was dead on Windows and
+   macOS installs that are not on `PATH`.
+4. **Housekeeping.** This document moved from the repo root to
+   `docs/superpowers/specs/`, and `CHANGELOG.md` gained an `[Unreleased]` entry, including
+   the tesseract requirement that only the Docker image satisfies.

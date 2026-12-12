@@ -4,6 +4,20 @@ All notable changes to Engram will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A TV disc whose reference subtitles cannot be downloaded can now be identified from its own
+  subtitle track. When the AI episode matcher is enabled and the download failed, Engram reads
+  the dialogue out of the ripped file's first usable subtitle stream — converting text streams
+  with ffmpeg, or OCR'ing DVD VobSub and Blu-ray PGS bitmaps — and hands that text to the AI
+  matcher as its transcript. This reaches discs the English ASR plan refuses, such as a
+  Spanish-only DVD with Spanish SDH subtitles. The text is a query only: it is never written to
+  the reference corpus, the result is always a Review suggestion at 0.0 confidence, and when
+  nothing can be read the previous language-refusal and `subtitle_download_failed` behaviour is
+  unchanged. Bitmap OCR needs `tesseract`, which only the Docker image installs (Spanish data
+  included); the Windows and Linux binaries skip that stage unless `tesseract` is on `PATH`,
+  where text subtitle streams are still read.
+
 ## [0.46.2] - 2026-12-05
 
 _Highlights: the MakeMKV Flatpak works on Linux, TheDiscDB episode names stay right when ripping from a backup, an audio match that contradicts TheDiscDB goes to review instead of being filed, the dashboard fits phones held upright, and naming formats no longer leave a stray hyphen._
