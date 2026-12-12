@@ -3,6 +3,8 @@
 **Status:** implement Phase 1 only. Phases 2 (menu labels / OCR) and 3 (DVD) are **out of scope**.
 §8a records **P2-0**, the Phase-2 prerequisite (capture the disc's navigation and menu assets), as a
 design record — it is not part of Phase 1 and is not implemented by it.
+§8c is likewise a design record for later work, out of Phase-1 scope, and depends on SPEC-055's
+supersede rule (W4, #22).
 **Source plan:** `/home/hermes/.hermes/plans/2026-12-11_132017-engram-disc-menu-mapping.md` (written by a
 previous session against tree `a11bb1225`; its line numbers and two of its code sites do **not** match
 this tree — see §4).
@@ -652,6 +654,72 @@ entry plays), and whether a BD-J menu's labels are worth the 136 MB JRE for disc
 HDMV-parseable structure.
 
 ---
+
+## 8c. Later, opt-in — adding audio tracks to a title already filed (same job, or disc re-inserted)
+
+The principal's constraint is an **operating policy, not a service behaviour**: this install keeps no
+master files, so once a title is filed the library copy is the only copy he intends to hold. The
+service does not enforce that today — the organised lossless rip stays in Engram's staging roots
+(`encode_hook` never touches its source), any `backup_before_rip` copy is never deleted, and with
+`extras_policy=keep` the losing language copy survives as an extra. Before step 1, look for a surviving copy
+that already carries the missing language; ask for the disc only when none exists.
+Nothing below changes what is ripped, filed or deleted on its own: it is opt-in, per title, behind a
+review.
+
+**The cheap path needs no disc — when the copy is still there.** When the ranking in §8a decides on
+ripped titles, the losing copy has already been read off the disc. It is still on disk only if it was
+filed as an extra (`extras_policy=keep`) or the job's `job_*` folder has not been pruned: the default
+`staging_cleanup_policy=on_success` deletes that folder when the job completes, so check before
+promising it. Where it survives, combining the two costs one mux, not a second read; re-insertion is
+for a disc whose copies are gone.
+
+Design, when that task is taken up:
+
+1. **Recognise the disc** on insertion (volume label / content hash) and find the completed job.
+   `DiscTitle.organized_to` gives the staging path and the marker beside it gives the encode class, but
+   **the Jellyfin path is not recorded today** — derive it as the same relative path under
+   `ENGRAM_LIBRARY_PUBLISH_MOVIES`/`_TV`, or depend on the publish ledger (SPEC-055 W2, #21). Probe the
+   filed file itself (`ffprobe`) for the languages it actually carries rather than trusting the map.
+2. **Know what is missing** by recomputing the variant group from the job's persisted `DiscTitle` rows
+   (`analyst.mark_language_variants`); `DiscPlaylist.mapped_title_index` names each member's playlist.
+   Do **not** assume a superset copy exists — §8a's own worked example (a Japanese film's `ja`-only
+   copy beating an `en,es` copy) has none, so rip every copy that carries a missing language.
+3. **Read the whole title to staging.** Engram's extractor rips titles, not tracks: it passes `-r`,
+   `--noscan`, `--progress` and `--minlength` to `makemkvcon` but **no track selection** — MakeMKV's
+   per-title selection is a global default in its `settings.conf`, not a per-run argument, and Engram's
+   only write to that file is its registration key (`app_Key`, `makemkv_registration.py`). So budget
+   staging for the full title (a 3-hour BD is ~35 GiB — the space gate in SPEC-055 step 3 applies), then
+   delete the temporary rip once the streams are extracted.
+4. **Join losslessly, stream by stream.** Choose the maps from `ffprobe` of both files — one
+   `-map 1:a:<n>` per *missing* language and, if wanted, `-map 1:s:<n>` per missing subtitle — with
+   `-c copy`, setting `-metadata:s:a:<k> language=` and the dispositions explicitly. A bare `-map 1:a`
+   would duplicate every track the file already has and drop the subtitles.
+
+   **Alignment is not guaranteed by the variant key, so verify it or refuse.** `_variant_key` falls back
+   to `("runtime", round(duration/2))` when a segment map does not parse, and the clip key is an
+   unordered `frozenset` that ignores order, repeats and PlayItem `IN_time`/`OUT_time`;
+   `DiscPlaylist` stores ordered `clip_ids` but no IN/OUT times. Before any `-c copy` join, require that
+   both titles map to playlists with identical ordered `clip_ids` **and** identical IN/OUT times —
+   persisting IN/OUT is a Phase-1 gap — and compare the two files' durations. Otherwise refuse: a
+   container-level copy of misaligned audio is worse than a second encode.
+5. **Replacing a filed file is a supersede, not a publish.** `library_publisher` refuses an existing
+   destination and refuses to re-submit a movie already in the library (by TMDB id or title+year, no
+   bypass) — by design, and for two separate reasons: publishing requires an encode record, and overwriting and
+   re-publishing are refused outright. The joined file therefore goes through SPEC-055's supersede
+   rule (W4, #22): an explicit order, the displaced original archived to `_staging/superseded/<UTC>/`
+   first, and an abort before the swap if anything fails. This task **depends on #22**; it must not open
+   a second writer, and it must not route through CT104 — SPEC-055 retires the curator's writer role in
+   Phase 4 (whether CT104 is retired outright or keeps an audit/translation role is still an open
+   question there), and names two writers as the failure mode that duplicates a whole library.
+6. **Gated, never automatic**: a review naming the tracks to be added, the copy they come from, and the
+   second read it costs (a 3-hour film is roughly another 40 minutes of drive time — an estimate, not a
+   measurement).
+
+How the encode hook reacts is already answered, and it is the reason for the #22 dependency:
+`_already_done` treats a source whose size or mtime differs from its marker as unfinished, but nothing
+re-encodes on its own — the hook has to be run again (the organize path, or a retry). And a file under a
+Jellyfin root is never seen by the hook at all, so a joined library file carries no encode record and the
+publisher would refuse it.
 
 ## 9. Gates — what "done" means for each stage
 
