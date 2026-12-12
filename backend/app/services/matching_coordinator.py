@@ -1622,8 +1622,16 @@ class MatchingCoordinator:
             if not ai_is_configured(config.ai_provider, config.ai_api_key):
                 return None
 
-            from app.matcher.embedded_subtitles import extract_on_disc_dialogue
+            from app.matcher.embedded_subtitles import (
+                extract_on_disc_dialogue,
+                ffprobe_path_for,
+            )
             from app.matcher.llm_episode_matcher import MIN_TRANSCRIPT_CHARS
+
+            # The user's ffmpeg, not the bare name: on Windows/macOS it is often
+            # configured or detected off PATH, where the extraction would fail
+            # silently. ffprobe is taken from its directory.
+            ffmpeg_path = await _resolve_ffmpeg_path(getattr(config, "ffmpeg_path", None))
 
             # Extraction runs ffmpeg/tesseract and can write hundreds of PNGs:
             # bound it by max_concurrent_matches like any other match work. The
@@ -1634,24 +1642,32 @@ class MatchingCoordinator:
                     await self._match_semaphore.acquire()
                     acquired = True
                 dialogue = await asyncio.to_thread(
-                    extract_on_disc_dialogue, file_path, min_chars=MIN_TRANSCRIPT_CHARS
+                    extract_on_disc_dialogue,
+                    file_path,
+                    ffmpeg_path=ffmpeg_path or "ffmpeg",
+                    ffprobe_path=ffprobe_path_for(ffmpeg_path),
+                    min_chars=MIN_TRANSCRIPT_CHARS,
                 )
             finally:
                 if acquired and self._match_semaphore is not None:
                     self._match_semaphore.release()
         except Exception as e:  # extraction is best-effort; today's path follows
             logger.warning(
-                f"[MATCH] Title {title_id} (Job {job_id}): on-disc subtitle extraction "
-                f"failed: {type(e).__name__}"
+                f"[MATCH] Title {sanitize_log_value(title_id)} "
+                f"(Job {sanitize_log_value(job_id)}): on-disc subtitle extraction "
+                f"failed: {sanitize_log_value(type(e).__name__)}"
             )
             return None
         if dialogue is None or len(dialogue.text) < MIN_TRANSCRIPT_CHARS:
             return None
 
         logger.info(
-            f"[MATCH] Title {title_id} (Job {job_id}): read {len(dialogue.text)} chars of "
-            f"dialogue from embedded subtitle stream {dialogue.stream_index} "
-            f"({dialogue.codec_name}, {dialogue.method})."
+            f"[MATCH] Title {sanitize_log_value(title_id)} "
+            f"(Job {sanitize_log_value(job_id)}): read {len(dialogue.text)} chars of "
+            f"dialogue from embedded subtitle stream "
+            f"{sanitize_log_value(dialogue.stream_index)} "
+            f"({sanitize_log_value(dialogue.codec_name)}, "
+            f"{sanitize_log_value(dialogue.method)})."
         )
         enriched = await self._llm_fallback_without_subtitles(
             job_id, title_id, file_path, series_name, season, transcript=dialogue.text

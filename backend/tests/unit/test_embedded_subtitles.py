@@ -416,9 +416,10 @@ class TestOcrLanguageSelection:
         assert ocr_calls, "an untagged German disc must still be OCR'd"
         assert all(c[c.index("-l") + 1] == "deu" for c in ocr_calls)
 
-    def test_untagged_track_with_an_unreadable_audio_language_uses_the_default(
+    def test_untagged_track_with_an_unmapped_audio_language_is_skipped(
         self, monkeypatch, tmp_path, fake_tesseract
     ):
+        """Korean audio is known, so Spanish data would be confident garbage."""
         fake = _install(
             monkeypatch,
             FakeTools(
@@ -429,10 +430,10 @@ class TestOcrLanguageSelection:
             ),
         )
 
-        extract_on_disc_dialogue(tmp_path / "ep.mkv")
+        result = extract_on_disc_dialogue(tmp_path / "ep.mkv")
 
-        ocr_calls = fake.ocr_calls()
-        assert all(c[c.index("-l") + 1] == "spa" for c in ocr_calls)
+        assert result is None
+        assert fake.ocr_calls() == []
 
     def test_a_tagged_stream_beats_the_audio_language(self, monkeypatch, tmp_path, fake_tesseract):
         fake = _install(
@@ -468,3 +469,58 @@ class TestOcrLanguageSelection:
         assert result is not None and result.method == "ocr"
         assert all(c[c.index("-l") + 1] == "spa" for c in fake.ocr_calls())
         assert es._probe_audio_language(Path("x.mkv"), "ffprobe", "ep.mkv") is None
+
+
+@pytest.mark.unit
+class TestOcrLanguageMapping:
+    """``_ocr_language``: which traineddata a stream is read with, or none at all."""
+
+    def test_known_but_unmapped_audio_language_skips_the_stream(self):
+        # Korean is a language we can name but cannot read: Spanish data on Korean
+        # subtitles yields confident-looking garbage for the AI matcher.
+        assert es._ocr_language(None, {"eng", "spa"}, fallback="ko") is None
+
+    def test_mapped_audio_language_is_read_in_that_language(self):
+        assert es._ocr_language(None, {"eng", "spa", "deu"}, fallback="de") == "deu"
+
+    def test_unknown_audio_language_falls_back_to_the_default(self):
+        # Nothing is known: Spanish is the case this fallback was built for.
+        assert es._ocr_language(None, {"eng", "spa"}, fallback=None) == "spa"
+
+    def test_mapped_audio_language_without_installed_data_is_skipped(self):
+        assert es._ocr_language(None, {"eng", "spa"}, fallback="de") is None
+
+    def test_tagged_unmapped_language_is_skipped(self):
+        assert es._ocr_language("ko", {"eng", "spa"}, fallback="es") is None
+
+    def test_unknown_inventory_tries_the_mapped_language(self):
+        # A failing tesseract call yields no text; guessing beats skipping here.
+        assert es._ocr_language("de", None) == "deu"
+
+
+@pytest.mark.unit
+class TestFfprobeResolution:
+    """ffprobe comes from ffmpeg's directory, or from PATH as before."""
+
+    def test_sibling_ffprobe_is_used(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg"
+        ffmpeg.write_text("")
+        (tmp_path / "ffprobe").write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == str(tmp_path / "ffprobe")
+
+    def test_windows_binary_looks_for_ffprobe_exe(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg.exe"
+        ffmpeg.write_text("")
+        (tmp_path / "ffprobe.exe").write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == str(tmp_path / "ffprobe.exe")
+
+    def test_missing_sibling_degrades_to_the_bare_name(self, tmp_path):
+        ffmpeg = tmp_path / "ffmpeg"
+        ffmpeg.write_text("")
+
+        assert es.ffprobe_path_for(str(ffmpeg)) == "ffprobe"
+
+    def test_unresolved_ffmpeg_keeps_the_bare_name(self):
+        assert es.ffprobe_path_for(None) == "ffprobe"

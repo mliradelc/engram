@@ -2802,6 +2802,34 @@ class TestOnDiscDialogueFallback:
         )
         assert enriched["transcript_source"] == "on_disc_subtitles"
 
+    async def test_extraction_gets_the_configured_ffmpeg_and_its_ffprobe(
+        self, monkeypatch, tmp_path
+    ):
+        """ffmpeg is configured/detected, never bundled: pass it, ffprobe beside it."""
+        self._patch_ai_config(monkeypatch)
+        coord = _make_coord()
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        (bindir / "ffmpeg").write_text("")
+        (bindir / "ffprobe").write_text("")
+        seen: dict = {}
+
+        def extract(*a, **k):
+            seen.update(k)
+            return self._dialogue()
+
+        monkeypatch.setattr("app.matcher.embedded_subtitles.extract_on_disc_dialogue", extract)
+        monkeypatch.setattr(
+            "app.services.matching_coordinator._resolve_ffmpeg_path",
+            AsyncMock(return_value=str(bindir / "ffmpeg")),
+        )
+        coord._llm_fallback_without_subtitles = AsyncMock(return_value={"llm_suggestion": {}})
+
+        await coord._llm_fallback_from_on_disc_dialogue(1, 2, tmp_path / "x.mkv", "Show", 1)
+
+        assert seen["ffmpeg_path"] == str(bindir / "ffmpeg")
+        assert seen["ffprobe_path"] == str(bindir / "ffprobe")
+
     async def test_extraction_failure_still_releases_match_semaphore(self, monkeypatch, tmp_path):
         self._patch_ai_config(monkeypatch)
         coord = _make_coord()

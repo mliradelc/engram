@@ -54,8 +54,9 @@ _PGS_CANVAS = (1920, 1080)
 
 # 639-1 code -> tesseract traineddata name, for the languages Engram most often
 # meets on disc. A stream tagged with any other language is not OCR'd; an
-# untagged one is read with the file's audio language when that is known, and
-# as Spanish (the case this feature was built for) when it is not.
+# untagged one is read with the file's audio language when that is known and
+# mapped, and as Spanish (the case this feature was built for) only when the
+# language is unknown altogether.
 _TESSERACT_LANGS = {
     "es": "spa",
     "en": "eng",
@@ -85,6 +86,21 @@ class _SubStream:
     index: int
     codec_name: str
     language: str | None
+
+
+def ffprobe_path_for(ffmpeg_path: str | None) -> str:
+    """The ffprobe that sits beside ``ffmpeg_path``, else the bare name.
+
+    Engram locates ffmpeg (config, else auto-detect) but never ffprobe: the two
+    ship in the same directory, while on Windows and macOS installs the binary is
+    often an absolute path that is not on ``PATH``. Falling back to the bare name
+    keeps the PATH case working when the sibling is absent.
+    """
+    if not ffmpeg_path:
+        return "ffprobe"
+    name = "ffprobe.exe" if ffmpeg_path.lower().endswith(".exe") else "ffprobe"
+    beside = Path(ffmpeg_path).parent / name
+    return str(beside) if beside.exists() else name
 
 
 def extract_on_disc_dialogue(
@@ -530,16 +546,20 @@ def _ocr_language(
     A stream tagged with a language is read only with that language's data:
     OCR'ing (say) Japanese with Spanish data yields confident-looking garbage
     that would reach the AI matcher as dialogue. An untagged stream is read
-    with ``fallback`` (the file's audio language) when that is mapped, and with
-    the default (Spanish, the case this fallback was built for) otherwise.
+    with ``fallback`` (the file's audio language) when that is mapped. When the
+    audio language is known but unmapped (Korean, say) the stream is skipped for
+    the same reason; the default (Spanish, the case this fallback was built for)
+    applies only when nothing at all is known about the language.
     """
     if language:
         wanted = _TESSERACT_LANGS.get(language)
     elif fallback:
+        # The file's own language is known: read the subtitles in it or not at all.
         wanted = _TESSERACT_LANGS.get(fallback)
+        if wanted is None:
+            return None
     else:
-        wanted = None
-    if wanted is None and not language:
+        # Neither tag nor audio language: Spanish is the target case.
         wanted = _DEFAULT_OCR_LANG
     if wanted is None:
         return None

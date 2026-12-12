@@ -5169,16 +5169,48 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
     # The candidate episode list comes from season_episodes, so binding the job's
     # namespace offers (and answers in) TVDB numbering for a TVDB job.
     with namespace_context(job.episode_namespace), match_language_context(job.match_language):
-        transcript = await asyncio.to_thread(episode_curator._matcher.transcribe_full, file_path)
+        from app.matcher.audio_streams import plan_audio, probe_audio_streams
+        from app.matcher.embedded_subtitles import (
+            extract_on_disc_dialogue,
+            ffprobe_path_for,
+        )
+
+        # A track with foreign or no audio produces a long, garbage transcript
+        # under the English ASR plan, and a non-empty transcript would keep the
+        # file's own subtitles out of reach. Check the plan first, as the
+        # matching pipeline does, and go straight to the subtitles it refuses.
+        def _english_plan():
+            return plan_audio(probe_audio_streams(file_path), "en")
+
+        plan = await asyncio.to_thread(_english_plan)
+        foreign_audio = plan.verdict in ("foreign", "no_audio")
+
+        transcript = ""
         transcript_source = "asr"
-        if not transcript or len(transcript) < MIN_TRANSCRIPT_CHARS:
+        if not foreign_audio:
+            transcript = await asyncio.to_thread(
+                episode_curator._matcher.transcribe_full, file_path
+            )
+        if foreign_audio or not transcript or len(transcript) < MIN_TRANSCRIPT_CHARS:
             # ASR stays the first choice; a track it cannot transcribe (foreign or
             # missing audio) may still carry its dialogue in a subtitle stream.
             # The text is used as the query only, never stored as a reference.
-            from app.matcher.embedded_subtitles import extract_on_disc_dialogue
+            # Engram locates ffmpeg but never ffprobe: pass the configured binary
+            # (detected when unset) and take ffprobe from its directory, or the
+            # extraction silently finds nothing on a non-PATH install.
+            ffmpeg_path = getattr(config, "ffmpeg_path", None) or None
+            if not ffmpeg_path:
+                from app.api.validation import detect_ffmpeg
+
+                detected = await asyncio.to_thread(detect_ffmpeg)
+                ffmpeg_path = detected.path if detected.found else None
 
             dialogue = await asyncio.to_thread(
-                extract_on_disc_dialogue, file_path, min_chars=MIN_TRANSCRIPT_CHARS
+                extract_on_disc_dialogue,
+                file_path,
+                ffmpeg_path=ffmpeg_path or "ffmpeg",
+                ffprobe_path=ffprobe_path_for(ffmpeg_path),
+                min_chars=MIN_TRANSCRIPT_CHARS,
             )
             if dialogue is not None:
                 transcript = dialogue.text
@@ -5186,7 +5218,7 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
         logger.info(
             "LLM match: title %s transcript source: %s",
             sanitize_log_value(title.id),
-            transcript_source,
+            sanitize_log_value(transcript_source),
         )
         if not transcript:
             return LLMMatchOutcome.failed("transcription_failed")
