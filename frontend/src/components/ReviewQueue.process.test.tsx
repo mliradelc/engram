@@ -19,8 +19,22 @@ vi.mock('../hooks/useWebSocket', () => ({
     }),
 }));
 
-const SECRET_JWT = 'eyJhbGciOiJIUzI1NiJ9.c2VlZGVkLXNlY3JldA.SEEDEDSECRETSIG';
-const SECRET_TOKEN = 'SEEDED-TOKEN-0xDEADBEEF';
+// Sentinels for "this value must never reach the DOM".
+//
+// SECRET_JWT is JWT-shaped on purpose: the redactor carries a dedicated JWT
+// pattern (`eyJ…`) and it needs a value that exercises it. It is built at run
+// time so the source holds no credential-shaped literal — GitGuardian flagged
+// the previous one, which was seeded (payload "seeded-secret", signature
+// SEEDEDSECRETSIG) and could never have authenticated anything, but a scanner
+// cannot know that, and a permanently red check beside real findings is worse
+// than no check.
+const b64url = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, '');
+const SECRET_JWT = [
+    b64url({ alg: 'HS256', typ: 'JWT' }),
+    b64url({ sub: 'seeded-secret' }),
+    'SEEDEDSECRETSIG',
+].join('.');
+const SECRET_TOKEN = 'sentinel-token-must-not-render';
 
 const title = (id: number, extra: Record<string, unknown> = {}) => ({
     id,
