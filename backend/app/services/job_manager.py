@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from app.core.discord_notifier import NotificationEvent
     from app.services.contribution_correction import NewTarget
 
+from sqlalchemy import update
 from sqlmodel import select
 
 from app.api.websocket import manager as ws_manager
@@ -279,6 +280,12 @@ class JobManager:
         self._timed_cleanup_task: asyncio.Task | None = None
         # Stale-job watchdog: monotonic timestamp of the last progress signal per job.
         self._last_activity: dict[int, float] = {}
+        # The phase each job's clock was started in, by a state-machine transition
+        # or by the watchdog itself, with the reading it was started at. Code that
+        # writes ``job.state`` directly (a re-identify resuming into RIPPING, for
+        # one) skips the on_transition reset; a job found in another phase than
+        # its clock's gets a fresh one.
+        self._activity_state: dict[int, tuple[JobState, float]] = {}
         self._watchdog_task: asyncio.Task | None = None
         # Stall-signal push (#718): last looks_stuck value sent per job.
         self._stall_task: asyncio.Task | None = None
@@ -951,6 +958,7 @@ class JobManager:
         tmdb_id: int | None = None,
         tmdb_name: str | None = None,
         tmdb_year: int | None = None,
+        classification_source: str | None = None,
     ) -> StagingJobResult:
         """Create a job from pre-ripped MKV files in a staging directory.
 
@@ -969,7 +977,9 @@ class JobManager:
 
         ``tmdb_id``/``tmdb_name``/``tmdb_year`` pre-fill an identity that is
         already settled (a retry of a failed job), which identification keeps
-        instead of re-deriving it from the label (#957).
+        instead of re-deriving it from the label (#957). ``classification_source``
+        carries how that identity was reached; a manual correction keeps the
+        user's title through identification (#970).
         """
         staging_dir = Path(staging_path)
 
@@ -1051,6 +1061,8 @@ class JobManager:
                     job.tmdb_id = tmdb_id
                     job.tmdb_name = tmdb_name
                     job.tmdb_year = tmdb_year
+                if classification_source:
+                    job.classification_source = classification_source
                 if import_manifest is not None:
                     job.import_manifest_json = json.dumps(import_manifest)
 
@@ -1772,8 +1784,24 @@ class JobManager:
         """on_transition observer: reset the clock on phase change, drop it on terminal."""
         if state in (JobState.COMPLETED, JobState.FAILED):
             self._last_activity.pop(job_id, None)
+            self._activity_state.pop(job_id, None)
         else:
-            self._last_activity[job_id] = time.monotonic()
+            started = time.monotonic()
+            self._last_activity[job_id] = started
+            self._activity_state[job_id] = (state, started)
+
+    def _clock_is_from_another_phase(self, job_id: int, state: JobState) -> bool:
+        """Whether the job's clock was started in a phase it has since left.
+
+        True only while the clock still holds the reading that phase started it
+        at. Once anything else moves it (progress in the new phase), the clock is
+        trusted as before.
+        """
+        record = self._activity_state.get(job_id)
+        if record is None:
+            return False
+        started_in, started_at = record
+        return started_in != state and self._last_activity.get(job_id) == started_at
 
     def stall_state(
         self, job_id: int, state: JobState, now: float | None = None
@@ -1786,7 +1814,8 @@ class JobManager:
         if state not in _STALL_WATCHED_STATES:
             return None, False
         last = self._last_activity.get(job_id)
-        if last is None:
+        if last is None or self._clock_is_from_another_phase(job_id, state):
+            # No reading for this phase yet: the watchdog restarts the clock.
             return None, False
         stalled = max(0, int((now if now is not None else time.monotonic()) - last))
         return stalled, stalled >= STUCK_AFTER_SECONDS
@@ -2342,11 +2371,26 @@ class JobManager:
             if title.state != TitleState.PENDING:
                 return False
 
-            title.state = TitleState.SKIPPED
-            title.is_selected = False
-            title.match_details = json.dumps({"reason": "Skipped by user", "skipped": True})
-            session.add(title)
+            # Compare-and-set: the rip loop may claim this title (PENDING ->
+            # RIPPING) between the read above and this write. A plain ORM write
+            # would then overwrite RIPPING with SKIPPED while the title rips, or
+            # be overwritten by it, so a skip the API acknowledged would be lost.
+            claimed = await session.execute(
+                update(DiscTitle)
+                .where(DiscTitle.id == title_id, DiscTitle.state == TitleState.PENDING)
+                .values(
+                    state=TitleState.SKIPPED,
+                    is_selected=False,
+                    match_details=json.dumps({"reason": "Skipped by user", "skipped": True}),
+                )
+            )
+            if claimed.rowcount != 1:
+                await session.rollback()
+                return False
             await session.commit()
+            # expire_on_commit is off: reload so the completion check below sees
+            # the skip rather than the identity map's pre-update row.
+            await session.refresh(title)
             title_index = title.title_index
 
             # Live skip for an in-progress per-title rip loop.
@@ -2481,10 +2525,14 @@ class JobManager:
             self._last_activity[job.id] = now
             return
         last = self._last_activity.get(job.id)
-        if last is None:
-            # First sighting — seed the clock so we time from now, not from an
-            # unknown past (avoids an instant false trip).
+        if last is None or self._clock_is_from_another_phase(job.id, job.state):
+            # First sighting of the job in this phase. Seed the clock so we time
+            # from now, not from an unknown past (avoids an instant false trip).
+            # A job can reach a phase without the on_transition reset: re-identify
+            # resumes a reviewed disc into RIPPING by writing job.state, and the
+            # clock left from IDENTIFYING hours earlier failed the rip at once.
             self._last_activity[job.id] = now
+            self._activity_state[job.id] = (job.state, now)
             return
         idle = now - last
         if idle >= timeout:

@@ -163,6 +163,13 @@ class JobResponse(BaseModel):
     # import from an MKV import (both carry drive_id "import"), and the one
     # that says whether a rip read the disc or the copy.
     source_spec: str | None = None
+    # Which disc of a set this job came from (#977). Several review jobs from
+    # one series look identical once a title is detected, so the review page
+    # shows these beside the season picker. staging_path is the rip's staging
+    # folder for a disc and the picked folder (or image) for an import.
+    disc_number: int | None = None
+    discdb_disc_slug: str | None = None
+    staging_path: str | None = None
     # Watchdog-derived stall signal (#718), computed per request from the job
     # manager's activity clock. The WebSocket carries the same two keys via
     # JobManager._broadcast_stall_changes, so REST and WS agree.
@@ -1359,6 +1366,9 @@ async def retry_job_from_staging(
         tmdb_id=job.tmdb_id,
         tmdb_name=job.tmdb_name,
         tmdb_year=job.tmdb_year,
+        # Says whether the title is the user's own correction, which the retry
+        # must keep rather than rename from the carried tmdb_name (#970).
+        classification_source=job.classification_source,
         destination_mode=job.destination_mode or "library",
         # A retried disc rip must not carry the drive letter (the retry never
         # touches the drive), and must not be "import" either: cleanup treats an
