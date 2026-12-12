@@ -2225,7 +2225,7 @@ function ConfigWizard({ onClose, onComplete, isOnboarding = true, initialSection
                         {config.watchdogEnabled && (
                             <div className="form-group">
                                 <label>Phase Timeouts (seconds of no progress)</label>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
+                                <div className="grid grid-cols-1 sm:grid-cols-2" style={{ gap: 12 }}>
                                     <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
                                         Identifying
                                         <input

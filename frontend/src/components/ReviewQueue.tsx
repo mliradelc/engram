@@ -8,7 +8,7 @@ import { Job, DiscTitle, type MoveProgress, type OperationProgressMessage, type 
 import { applyMoveProgress, recordMoveCompleted } from '../app/hooks/useJobManagement';
 import { MoveProgressPanel } from '../app/components/DiscCard/MoveProgressPanel';
 import { isTransportFailure, moveStillWorking, ReviewHttpError, STILL_WORKING_MESSAGE } from './ReviewQueue/moveGrace';
-import { formatDuration, formatSize, titleDisplayName, buildInitialSelections, mergeEditedValues, parseMatchDetails, effectiveOrdering, orderingSelectorHeading, isHeldMovieExtra, movieExtrasOnlyTitles, movieReviewNotice, movieReviewTitles, type MovieReviewNotice, type TitleAction } from './ReviewQueue/utils';
+import { formatDuration, formatSize, titleDisplayName, buildInitialSelections, mergeEditedValues, parseMatchDetails, effectiveOrdering, orderingSelectorHeading, isHeldMovieExtra, movieExtrasOnlyTitles, movieReviewNotice, movieReviewTitles, applyTitleAction, buildReviewDecisions, savedDiscardReason, COPYRIGHT_LOOP_REASON, type DiscardReason, type MovieReviewNotice, type TitleAction } from './ReviewQueue/utils';
 import { MovieExtrasOnlyAction } from './ReviewQueue/MovieExtrasOnlyAction';
 import { EPISODE_CONFIG, MATCHING_CONFIG } from '../config/constants';
 import { SvActionButton, SvAtmosphere, SvBadge, SvLabel, SvNotice, SvPageHeader, SvPanel, sv } from '../app/components/synapse';
@@ -21,6 +21,7 @@ import { TvdbSuggestionNotice } from './ReviewQueue/TvdbSuggestionNotice';
 import { TvdbAttribution } from './ReviewQueue/TvdbAttribution';
 import { TitleList } from './ReviewQueue/TitleList';
 import { Inspector } from './ReviewQueue/Inspector';
+import { ReviewSplit } from './ReviewQueue/ReviewSplit';
 import { llmErrorToFeedback, llmResultToFeedback, type LLMFeedback } from './ReviewQueue/llmFeedback';
 import { ApiError, getProcessOperation, runLLMMatch, reassignEpisode, setShowOrdering, setEpisodeNamespace, dismissTvdbSuggestion, startProcess, submitReviewBatch, rematchTitle, reIdentifyJob, type ProcessStartResponse, type ReviewDecisionPayload } from '../api/client';
 import { OperationStatusPanel } from './ReviewQueue/OperationStatusPanel';
@@ -318,6 +319,9 @@ function ReviewQueue() {
     const [selectedEpisodes, setSelectedEpisodes] = useState<Record<number, string>>({});
     const [selectedEditions, setSelectedEditions] = useState<Record<number, string>>({});
     const [titleActions, setTitleActions] = useState<Record<number, TitleAction>>({});
+    // Why a staged "skip" was discarded (SPEC-054); seeded from the saved
+    // match_details so a reload still shows a copyright loop as one.
+    const [discardReasons, setDiscardReasons] = useState<Record<number, DiscardReason>>({});
     const editedReviewIdsRef = useRef(new Set<number>());
     const [selectedTitleId, setSelectedTitleId] = useState<number | null>(null);
     const [rematchNotice, setRematchNotice] = useState<string | null>(null);
@@ -550,7 +554,7 @@ function ReviewQueue() {
                 // Pre-fill selections from existing match results. A deferred
                 // extra (matched_episode === "extra") pre-fills as the "extra"
                 // action so it shows selected as an extra and is reassignable.
-                const { episodes, actions } = buildInitialSelections(titlesData);
+                const { episodes, actions, reasons } = buildInitialSelections(titlesData);
                 // Unsaved choices belong to this show and season, not a new
                 // identity that another request may have selected in the meantime.
                 const keepEdits = preserveEdits && !!job && !!jobData && job.id === jobData.id &&
@@ -561,6 +565,7 @@ function ReviewQueue() {
                     : new Set<number>();
                 setSelectedEpisodes((current) => mergeEditedValues(episodes, current, editedIds));
                 setTitleActions((current) => mergeEditedValues(actions, current, editedIds));
+                setDiscardReasons((current) => mergeEditedValues(reasons, current, editedIds));
                 if (!keepEdits) editedReviewIdsRef.current.clear();
             }
         } catch (err) {
@@ -589,6 +594,12 @@ function ReviewQueue() {
         editedReviewIdsRef.current.add(titleId);
         setSelectedEpisodes(prev => ({ ...prev, [titleId]: normalizeEpisodeCode(episodeCode) }));
         setTitleActions(prev => ({ ...prev, [titleId]: 'episode' }));
+        setDiscardReasons(prev => {
+            if (!(titleId in prev)) return prev;
+            const next = { ...prev };
+            delete next[titleId];
+            return next;
+        });
     };
 
     const handleEditionChange = (titleId: number, edition: string) => {
@@ -598,18 +609,10 @@ function ReviewQueue() {
     const handleTitleAction = (titleId: number, action: TitleAction) => {
         editedReviewIdsRef.current.add(titleId);
         setTitleActions(prev => ({ ...prev, [titleId]: action }));
-        if (action === 'extra') {
-            setSelectedEpisodes(prev => ({ ...prev, [titleId]: 'extra' }));
-        } else if (action === 'discard') {
-            setSelectedEpisodes(prev => ({ ...prev, [titleId]: 'skip' }));
-        } else if (action === 'skip') {
-            // Remove from selections — leave unresolved
-            setSelectedEpisodes(prev => {
-                const next = { ...prev };
-                delete next[titleId];
-                return next;
-            });
-        }
+        // Extra / Discard / Copyright loop / Skip staging lives in one pure
+        // helper (applyTitleAction) so the reason can never drift from the pick.
+        setSelectedEpisodes(prev => applyTitleAction({ episodes: prev, reasons: {} }, titleId, action).episodes);
+        setDiscardReasons(prev => applyTitleAction({ episodes: {}, reasons: prev }, titleId, action).reasons);
     };
 
     // --- API Handlers ---
@@ -766,14 +769,7 @@ function ReviewQueue() {
     // Throws on failure so callers can abort their follow-up step. A single
     // finalize pass keeps many extras from colliding on FILE_EXISTS.
     const buildDecisions = (): ReviewDecisionPayload[] =>
-        Object.entries(selectedEpisodes).map(([titleId, episodeCode]) => {
-            const id = parseInt(titleId);
-            return {
-                title_id: id,
-                episode_code: episodeCode,
-                ...(selectedEditions[id] ? { edition: selectedEditions[id] } : {}),
-            };
-        });
+        buildReviewDecisions(selectedEpisodes, selectedEditions, discardReasons);
 
     const submitPendingSelections = async () => {
         if (!jobId) return;
@@ -1123,6 +1119,7 @@ function ReviewQueue() {
         titleId: number,
         matchAction: 'save' | 'skip',
         conflictResolution?: ConflictResolution,
+        discardReason?: DiscardReason,
     ) => {
         setIsSaving(true);
         setError(null);
@@ -1136,6 +1133,9 @@ function ReviewQueue() {
                     episode_code: matchAction === 'skip' ? 'skip' : undefined,
                     edition: matchAction === 'save' ? (selectedEditions[titleId] || null) : undefined,
                     conflict_resolution: conflictResolution,
+                    // A movie discard always goes alone through /review, never
+                    // in a batch beside the feature (SPEC-054, SPEC-050).
+                    discard_reason: matchAction === 'skip' ? discardReason : undefined,
                 }),
             });
             if (!response.ok) {
@@ -1313,6 +1313,9 @@ function ReviewQueue() {
                 return;
             case 'skip':
                 if (!busy && selectedTitle) handleTitleAction(selectedTitle.id, 'skip');
+                return;
+            case 'copyright':
+                if (!busy && selectedTitle) handleTitleAction(selectedTitle.id, 'copyright');
                 return;
             case 'focusPicker':
                 document.querySelector<HTMLElement>('[data-review-picker]')?.focus();
@@ -1514,7 +1517,7 @@ function ReviewQueue() {
                                         {/* Edition input + Select: the feature's. A held
                                             extra is only kept or discarded (#773). */}
                                         {!isHeldMovieExtra(title) && (
-                                            <div style={{ width: 192 }}>
+                                            <div style={{ width: 192, maxWidth: '100%' }}>
                                                 <SvTextInput
                                                     value={selectedEditions[title.id] || ''}
                                                     onChange={(v) => handleEditionChange(title.id, v)}
@@ -1542,6 +1545,14 @@ function ReviewQueue() {
                                                 disabled={isSaving}
                                             >
                                                 Discard
+                                            </SvActionButton>
+                                            <SvActionButton
+                                                tone="red"
+                                                onClick={() => handleSaveMovie(title.id, 'skip', undefined, COPYRIGHT_LOOP_REASON)}
+                                                disabled={isSaving}
+                                                title="Discard as a copyright warning loop"
+                                            >
+                                                Copyright loop
                                             </SvActionButton>
                                         </div>
                                     </div>
@@ -1699,7 +1710,7 @@ function ReviewQueue() {
                                     padding: '7px 9px',
                                     outline: 'none',
                                     cursor: 'pointer',
-                                    minWidth: 220,
+                                    minWidth: 'min(220px, 100%)',
                                 }}
                             >
                                 <option value="">Pick season&#8230;</option>
@@ -1798,14 +1809,9 @@ function ReviewQueue() {
 
                 {/* List + inspector — the Inspector is the page's main
                     workspace, so it takes the larger share of the row. */}
-                <div
-                    style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)',
-                        gap: 18,
-                        alignItems: 'start',
-                    }}
-                >
+                <ReviewSplit
+                    selectionKey={selectedTitleId}
+                    list={<>
                     {/* Left: title list */}
                     <div>
                         <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -1887,6 +1893,7 @@ function ReviewQueue() {
                             onSelect={setSelectedTitleId}
                             selectedIds={bulkSelectedIds}
                             onToggleSelect={handleBulkToggle}
+                            discardReasons={discardReasons}
                         />
 
                         {completedTitles.length > 0 && (
@@ -1912,7 +1919,11 @@ function ReviewQueue() {
                                             <span style={{ ...truncateStyle, flex: 1 }}>
                                                 {titleDisplayName(title)}
                                             </span>
-                                            <span>{title.matched_episode || '—'}</span>
+                                            <span>
+                                                {savedDiscardReason(title) === COPYRIGHT_LOOP_REASON
+                                                    ? 'copyright loop'
+                                                    : title.matched_episode || '—'}
+                                            </span>
                                             <SvBadge
                                                 size="sm"
                                                 state={title.state === 'completed' ? 'complete' : 'error'}
@@ -1926,7 +1937,8 @@ function ReviewQueue() {
                             </div>
                         )}
                     </div>
-
+                    </>}
+                    inspector={<>
                     {/* Right: inspector */}
                     <div>
                         <div style={{ marginBottom: 12 }}>
@@ -1972,7 +1984,8 @@ function ReviewQueue() {
                             </SvPanel>
                         )}
                     </div>
-                </div>
+                    </>}
+                />
                 </>)}
             </div>
             {showShortcuts && <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />}

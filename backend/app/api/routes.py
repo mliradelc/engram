@@ -80,7 +80,7 @@ from app.matcher.manual_subtitle_import import (
 )
 from app.matcher.tmdb_client import get_number_of_seasons
 from app.models import TERMINAL_JOB_STATES, DiscJob, JobState
-from app.models.disc_job import ContentType, DiscTitle, start_rip_refusal
+from app.models.disc_job import ContentType, DiscPlaylist, DiscTitle, start_rip_refusal
 from app.services.identity_prompts import BLOCKING_KINDS
 from app.services.import_guard import ImportBlock
 
@@ -209,8 +209,27 @@ class TitleResponse(BaseModel):
     discdb_match_details: str | None = None
     discdb_flagged: bool = False
     discdb_flag_reason: str | None = None
+    # SPEC-058, read-only join of the job's disc_playlists rows (C7): the
+    # playlist this title IS, its menu label (Phase 2; None = not read), and the
+    # title index whose content this title carries in another audio language.
+    # All None when the disc's structure was not read.
+    playlist_id: str | None = None
+    menu_label: str | None = None
+    language_variant_of: int | None = None
 
     model_config = {"from_attributes": True}
+
+
+class DiscPlaylistResponse(BaseModel):
+    """One playlist from the disc's own structure (SPEC-058). Evidence only."""
+
+    playlist_id: str
+    duration_seconds: int
+    clip_ids: list[str]
+    redundant_of: str | None = None
+    menu_label: str | None = None
+    menu_label_source: str | None = None
+    mapped_title_index: int | None = None
 
 
 class HistoryJobResponse(BaseModel):
@@ -367,6 +386,12 @@ class ConfigResponse(BaseModel):
     # Extras & naming
     extras_policy: str
     always_review: bool
+    # SPEC-058: read the disc's playlist structure at scan time (capture only).
+    structure_capture_enabled: bool
+    # SPEC-058 variant policy: household audio languages, comma-separated codes.
+    preferred_audio_languages: str
+    auto_curate: bool
+    auto_curate_review_timeout_minutes: int
     naming_season_format: str
     naming_episode_format: str
     naming_movie_format: str
@@ -431,7 +456,26 @@ class ConfigResponse(BaseModel):
 ConflictResolution = Literal["overwrite", "rename", "skip"]
 
 
-class ReviewRequest(BaseModel):
+# Why a reviewer discarded a title (SPEC-054, SPEC-056). An allowlist, never free
+# text: any other string is a 422 from the Literal, and the value is recorded in
+# the title's match_details by FinalizationCoordinator._apply_decision_fields.
+# Must equal trash_classifier.TRASH_CLASSES (test_discard_reason_allowlist.py).
+DiscardReason = Literal["copyright_loop", "trailer", "game_footage", "play_all"]
+
+
+class _DiscardReasonMixin(BaseModel):
+    """A ``discard_reason`` is only meaningful on a Discard (``episode_code == "skip"``)."""
+
+    discard_reason: DiscardReason | None = None
+
+    @model_validator(mode="after")
+    def _reason_only_on_discard(self):
+        if self.discard_reason is not None and self.episode_code != "skip":
+            raise ValueError('discard_reason is only valid with episode_code "skip"')
+        return self
+
+
+class ReviewRequest(_DiscardReasonMixin):
     """Request model for submitting a review decision."""
 
     title_id: int
@@ -440,8 +484,8 @@ class ReviewRequest(BaseModel):
     conflict_resolution: ConflictResolution | None = None
 
 
-class ReviewDecision(BaseModel):
-    """A single title's review decision within a batch."""
+class ReviewDecision(_DiscardReasonMixin):
+    """A single title's review decision within a batch (and ``/process``)."""
 
     title_id: int
     episode_code: str | None = None  # e.g., "S01E01", "extra", "skip"
@@ -958,12 +1002,75 @@ async def get_job(job: DiscJob = Depends(get_job_or_404)) -> JobResponse:
 async def get_job_titles(
     job: DiscJob = Depends(get_job_or_404),
     session: AsyncSession = Depends(get_session),
-) -> list[DiscTitle]:
-    """Get all titles with match results for a job."""
+) -> list[DiscTitle] | list[TitleResponse]:
+    """Get all titles with match results for a job.
+
+    When the disc's playlist map was captured (SPEC-058), each title also
+    carries its playlist, menu label and language-variant link, joined
+    read-only from ``disc_playlists``; without a map those stay null.
+    """
+    from app.services.disc_structure_service import load_playlist_rows
+
     result = await session.execute(
         select(DiscTitle).where(DiscTitle.job_id == job.id).order_by(DiscTitle.title_index)
     )
-    return list(result.scalars().all())
+    titles = list(result.scalars().all())
+    rows = await load_playlist_rows(session, job.id)
+    if not rows:
+        return titles
+    return _titles_with_structure(titles, rows)
+
+
+def _titles_with_structure(
+    titles: list[DiscTitle], rows: list[DiscPlaylist]
+) -> list[TitleResponse]:
+    """``TitleResponse`` per title with the SPEC-058 fields joined from ``rows``."""
+    from app.core.analyst import mark_language_variants
+    from app.services.disc_structure_service import playlist_by_title, title_infos
+
+    pinned = playlist_by_title(rows)
+    infos = title_infos(titles, rows)
+    mark_language_variants(infos)
+    variant_of = {info.index: info.language_variant_of for info in infos}
+    responses = []
+    for t in titles:
+        row = pinned.get(t.title_index)
+        responses.append(
+            TitleResponse.model_validate(t).model_copy(
+                update={
+                    "playlist_id": row.playlist_id if row is not None else None,
+                    "menu_label": row.menu_label if row is not None else None,
+                    "language_variant_of": variant_of.get(t.title_index),
+                }
+            )
+        )
+    return responses
+
+
+@router.get("/jobs/{job_id}/structure", response_model=list[DiscPlaylistResponse])
+async def get_job_structure(
+    job: DiscJob = Depends(get_job_or_404),
+    session: AsyncSession = Depends(get_session),
+) -> list[DiscPlaylistResponse]:
+    """The disc's own playlist map for a job (SPEC-058), in playlist-id order.
+
+    Empty when the structure was never read (capture disabled, not a Blu-ray,
+    no backup or mountable disc): that means "unknown", not "no playlists".
+    """
+    from app.services.disc_structure_service import load_playlist_rows, row_clip_ids
+
+    return [
+        DiscPlaylistResponse(
+            playlist_id=row.playlist_id,
+            duration_seconds=row.duration_seconds or 0,
+            clip_ids=row_clip_ids(row),
+            redundant_of=row.redundant_of,
+            menu_label=row.menu_label,
+            menu_label_source=row.menu_label_source,
+            mapped_title_index=row.mapped_title_index,
+        )
+        for row in await load_playlist_rows(session, job.id)
+    ]
 
 
 class RosterEpisode(BaseModel):
@@ -1810,6 +1917,7 @@ async def submit_review(
             episode_code=review.episode_code,
             edition=review.edition,
             conflict_resolution=review.conflict_resolution,
+            discard_reason=review.discard_reason,
         )
     except ValueError as e:
         # e.g. an unknown title_id — a client error, not a server fault.
@@ -2319,6 +2427,10 @@ async def get_config() -> ConfigResponse:
         # Extras & naming
         extras_policy=config.extras_policy,
         always_review=config.always_review,
+        structure_capture_enabled=config.structure_capture_enabled,
+        preferred_audio_languages=config.preferred_audio_languages,
+        auto_curate=config.auto_curate,
+        auto_curate_review_timeout_minutes=config.auto_curate_review_timeout_minutes,
         naming_season_format=config.naming_season_format,
         naming_episode_format=config.naming_episode_format,
         naming_movie_format=config.naming_movie_format,
@@ -3320,6 +3432,13 @@ class SimulateDiscRequest(BaseModel):
     and a blocking prompt is pending, the completed rip converges to
     REVIEW_NEEDED (same as the real B4 path).
     """
+    tmdb_id: int | None = None
+    """Resolved TMDB identity to stamp on the simulated job (DEBUG only).
+
+    A test seam so a simulated review job can have a resolved identity whether
+    or not a TMDB key is configured. ``None`` (the default) leaves ``tmdb_id``
+    unset, exactly as before.
+    """
 
 
 @router.post("/simulate/insert-disc", dependencies=[Depends(require_debug)])
@@ -3413,7 +3532,7 @@ async def simulate_fail_job(job_id: int, reason: str = "simulated failure") -> d
 
 @router.delete("/simulate/reset-all-jobs", dependencies=[Depends(require_debug)])
 async def reset_all_jobs(session: AsyncSession = Depends(get_session)) -> dict:
-    """Delete ALL jobs and titles regardless of state. Debug mode only."""
+    """Delete ALL jobs, titles and disc playlists regardless of state. Debug mode only."""
     from sqlalchemy import delete
 
     from app.services.job_manager import job_manager
@@ -3425,6 +3544,9 @@ async def reset_all_jobs(session: AsyncSession = Depends(get_session)) -> dict:
     # into whichever E2E test runs next.
     cancelled = await job_manager.drain_active_tasks()
 
+    # disc_playlists too (SPEC-058 C14): foreign keys are not enforced and
+    # SQLite reuses ids, so leftover rows would attach to a later job.
+    await session.execute(delete(DiscPlaylist))
     await session.execute(delete(DiscTitle))
     result = await session.execute(delete(DiscJob))
     await session.commit()
@@ -4104,6 +4226,8 @@ async def _collect_environment() -> dict:
             "conflict_resolution_default": config.conflict_resolution_default,
             "extras_policy": config.extras_policy,
             "always_review": config.always_review,
+            "structure_capture_enabled": config.structure_capture_enabled,
+            "preferred_audio_languages": config.preferred_audio_languages,
             "discdb_enabled": config.discdb_enabled,
             "makemkv_min_title_length": config.makemkv_min_title_length,
         },
@@ -5457,7 +5581,7 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
         return LLMMatchOutcome.failed("no_season")
 
     from app.core.curator import curator as episode_curator
-    from app.matcher.llm_episode_matcher import match_episode_via_llm
+    from app.matcher.llm_episode_matcher import MIN_TRANSCRIPT_CHARS, match_episode_via_llm
     from app.matcher.tmdb_client import fetch_show_id
     from app.services.ripping_helpers import find_staging_file
 
@@ -5488,6 +5612,24 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
     # namespace offers (and answers in) TVDB numbering for a TVDB job.
     with namespace_context(job.episode_namespace), match_language_context(job.match_language):
         transcript = await asyncio.to_thread(episode_curator._matcher.transcribe_full, file_path)
+        transcript_source = "asr"
+        if not transcript or len(transcript) < MIN_TRANSCRIPT_CHARS:
+            # ASR stays the first choice; a track it cannot transcribe (foreign or
+            # missing audio) may still carry its dialogue in a subtitle stream.
+            # The text is used as the query only, never stored as a reference.
+            from app.matcher.embedded_subtitles import extract_on_disc_dialogue
+
+            dialogue = await asyncio.to_thread(
+                extract_on_disc_dialogue, file_path, min_chars=MIN_TRANSCRIPT_CHARS
+            )
+            if dialogue is not None:
+                transcript = dialogue.text
+                transcript_source = f"on-disc subtitle stream {dialogue.stream_index}"
+        logger.info(
+            "LLM match: title %s transcript source: %s",
+            sanitize_log_value(title.id),
+            transcript_source,
+        )
         if not transcript:
             return LLMMatchOutcome.failed("transcription_failed")
 

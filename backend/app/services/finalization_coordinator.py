@@ -18,6 +18,7 @@ from app.core.episode_codes import canonical_assignment_code, normalize_episode_
 from app.core.languages import language_name
 from app.core.organizer import check_library_writable
 from app.core.security import sanitize_log_value
+from app.core.trash_classifier import COPYRIGHT_LOOP, TRASH_CLASSES
 from app.database import async_session
 from app.matcher.subtitle_utils import AUDIO_LANGUAGE_ERROR_CODE, REFERENCES_UNREADABLE_ERROR_CODE
 from app.models import DiscJob, JobState
@@ -35,7 +36,8 @@ from app.services.ripping_helpers import find_title_output
 
 logger = logging.getLogger(__name__)
 
-from app.services import encode_hook  # noqa: E402  (post-organize encoding hook)
+# encode_hook: post-organize encoding hook; library_publisher: post-encode publish (SPEC-055)
+from app.services import encode_hook, library_publisher  # noqa: E402
 
 # The hook never imports the API layer; it publishes encode progress through this.
 encode_hook.set_progress_publisher(ws_manager.broadcast_encode_progress)
@@ -101,16 +103,9 @@ async def _encode_and_still_organizing(session, job, targets: dict[str, dict | N
     """
     if not targets:
         return True
-    # Captured here, in async context: the worker thread has no loop.
-    _encode_loop = asyncio.get_running_loop()
     for _path, _ctx in targets.items():
         try:
-            await asyncio.to_thread(
-                encode_hook.after_organize,
-                _path,
-                context=_ctx,
-                loop=_encode_loop,
-            )
+            await _encode_then_publish(_path, _ctx)
         except Exception:  # noqa: BLE001 - the hook is fail-open
             logger.error(
                 f"Job {sanitize_log_value(job.id)}: encoding hook raised for {_path}",
@@ -125,6 +120,28 @@ async def _encode_and_still_organizing(session, job, targets: dict[str, dict | N
         )
         return False
     return True
+
+
+async def _encode_then_publish(path: str, context: dict | None) -> None:
+    """Encode a filed path, then publish it to Jellyfin when enabled (SPEC-055)."""
+    # Captured here, in async context: the worker thread has no loop.
+    loop = asyncio.get_running_loop()
+    await asyncio.to_thread(encode_hook.after_organize, path, context=context, loop=loop)
+    try:
+        if not library_publisher.is_enabled():
+            return
+        from app.services.config_service import get_config as get_db_config
+
+        cfg = await get_db_config()
+        await asyncio.to_thread(
+            library_publisher.publish_after_encode,
+            path,
+            cfg.library_movies_path,
+            cfg.library_tv_path,
+            context,
+        )
+    except Exception:  # noqa: BLE001 - publish is fail-open; the staging copy is untouched
+        logger.exception(f"Library publish failed for {path}")
 
 
 _MATCHER_REFUSAL_CODES = {REFERENCES_UNREADABLE_ERROR_CODE, AUDIO_LANGUAGE_ERROR_CODE}
@@ -554,6 +571,37 @@ def _has_file_exists(existing: str | None) -> bool:
 # Marks a movie title whose rip the Select cleanup deleted. The review page's
 # `isRemovedBySelect` (ReviewQueue/utils.ts) keys on the same string.
 UNSELECTED_BY_USER_REASON = "Unselected by user"
+
+
+# Why a title was discarded (SPEC-054, SPEC-056). The route's ``DiscardReason``
+# Literal mirrors TRASH_DISCARD_REASONS; a title carrying any of them is trash
+# and is never filed, not even as an extra.
+DISCARD_REASON_KEY = "discard_reason"
+COPYRIGHT_LOOP_REASON = COPYRIGHT_LOOP
+TRASH_DISCARD_REASONS = TRASH_CLASSES
+
+
+def _discard_reason(match_details: str | None) -> str | None:
+    """The reviewer's recorded discard reason, or None."""
+    if not match_details:
+        return None
+    try:
+        parsed = json.loads(match_details)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    reason = parsed.get(DISCARD_REASON_KEY)
+    return reason if isinstance(reason, str) else None
+
+
+def _without_discard_reason(match_details: str | None) -> str | None:
+    """Drop a stale discard reason once the title is decided some other way."""
+    if _discard_reason(match_details) is None:
+        return match_details
+    parsed = json.loads(match_details)
+    parsed.pop(DISCARD_REASON_KEY, None)
+    return json.dumps(parsed) if parsed else None
 
 
 def _is_unselected_by_cleanup(title: DiscTitle) -> bool:
@@ -1873,6 +1921,7 @@ class FinalizationCoordinator:
         episode_code: str | None = None,
         edition: str | None = None,
         conflict_resolution: str | None = None,
+        discard_reason: str | None = None,
     ) -> None:
         """Apply a user's review decision for a title.
 
@@ -1880,6 +1929,8 @@ class FinalizationCoordinator:
         FILE_EXISTS conflict and is recorded on the title. A movie falls back to
         the configured default when absent; a TV track honors only an explicit
         choice, and its "skip" is a Discard (see ``_apply_decision_fields``).
+        ``discard_reason`` rides only on a Discard and is recorded in the title's
+        match_details (SPEC-054); the route validates both.
         """
         from datetime import UTC, datetime
 
@@ -1910,6 +1961,7 @@ class FinalizationCoordinator:
                 edition,
                 conflict_resolution,
                 is_tv=job.content_type != ContentType.MOVIE,
+                discard_reason=discard_reason,
             )
             session.add(title)
             await session.commit()
@@ -1986,6 +2038,24 @@ class FinalizationCoordinator:
                                 t for t in others if t.is_extra and t.state == TitleState.REVIEW
                             ]
                             unselected_titles = [t for t in others if t not in kept_extras]
+                        else:
+                            # Answering a library conflict keeps the other rips (see
+                            # above), and the organizer's folder scan then files them
+                            # as Extras. A title discarded as trash (a copyright loop
+                            # or a trailer, SPEC-054/056) must never become an extra,
+                            # so its rip is removed like an unselected cut. Plain
+                            # Discard is left exactly as it was.
+                            loop_statement = select(DiscTitle).where(
+                                DiscTitle.job_id == job_id,
+                                DiscTitle.id != title_id,
+                                DiscTitle.output_filename.isnot(None),
+                                DiscTitle.matched_episode == "skip",
+                            )
+                            unselected_titles = [
+                                t
+                                for t in (await session.execute(loop_statement)).scalars().all()
+                                if _discard_reason(t.match_details) in TRASH_DISCARD_REASONS
+                            ]
 
                         # A manual import's files are the user's originals, not
                         # regenerable rips: an unselected cut stays where it is.
@@ -1998,9 +2068,13 @@ class FinalizationCoordinator:
                                     logger.info(f"Deleted unselected file: {p}")
 
                                 unselected.state = TitleState.FAILED
-                                unselected.match_details = json.dumps(
-                                    {"reason": UNSELECTED_BY_USER_REASON}
-                                )
+                                # The reviewer's discard reason (SPEC-054) outlives
+                                # the cleanup; everything else is replaced as before.
+                                _cleanup_details: dict = {"reason": UNSELECTED_BY_USER_REASON}
+                                _reason = _discard_reason(unselected.match_details)
+                                if _reason is not None:
+                                    _cleanup_details[DISCARD_REASON_KEY] = _reason
+                                unselected.match_details = json.dumps(_cleanup_details)
                                 session.add(unselected)
                             except Exception as e:
                                 logger.warning(
@@ -2343,6 +2417,7 @@ class FinalizationCoordinator:
         conflict_resolution: str | None = None,
         *,
         is_tv: bool = False,
+        discard_reason: str | None = None,
     ) -> None:
         """Apply a single review decision to a title's fields (no commit).
 
@@ -2395,6 +2470,17 @@ class FinalizationCoordinator:
         # Discard: mark title as failed for both movie and TV.
         if episode_code == "skip":
             title.state = TitleState.FAILED
+
+        # Why it was discarded (SPEC-054), merged into match_details so the score
+        # breakdown survives; null or unparseable details become just the reason.
+        # Any other decision that names a code drops a stale reason, so a title
+        # re-decided as an episode, extra or plain Discard never reads as a loop.
+        if episode_code == "skip" and discard_reason is not None:
+            title.match_details = _merge_match_details(
+                title.match_details, {DISCARD_REASON_KEY: discard_reason}
+            )
+        elif episode_code:
+            title.match_details = _without_discard_reason(title.match_details)
 
     async def _finalize_tv_if_resolved(self, session, job) -> None:
         """Organize a TV job's resolved titles in one pass once none are unresolved.
@@ -2589,13 +2675,8 @@ class FinalizationCoordinator:
                     # Encode after the state is durable: a ~80 min encode must not gate the
                     # commit, or the title reads REVIEW/file_exists after its file has moved.
                     if _encode_pending:
-                        # Captured here, in async context: the worker thread has no loop.
-                        _encode_loop = asyncio.get_running_loop()
-                        await asyncio.to_thread(
-                            encode_hook.after_organize,
-                            _encode_pending,
-                            context=_encode_context(job, disc_title),
-                            loop=_encode_loop,
+                        await _encode_then_publish(
+                            _encode_pending, _encode_context(job, disc_title)
                         )
                         _encode_pending = None
                     await ws_manager.broadcast_title_update(
@@ -2711,6 +2792,7 @@ class FinalizationCoordinator:
                         decision.get("edition"),
                         decision.get("conflict_resolution"),
                         is_tv=True,
+                        discard_reason=decision.get("discard_reason"),
                     )
                     session.add(title)
                 await session.commit()
@@ -2743,6 +2825,7 @@ class FinalizationCoordinator:
                 episode_code=decision.get("episode_code"),
                 edition=decision.get("edition"),
                 conflict_resolution=decision.get("conflict_resolution"),
+                discard_reason=decision.get("discard_reason"),
             )
 
     async def process_matched_titles(self, job_id: int) -> dict:
@@ -2896,14 +2979,7 @@ class FinalizationCoordinator:
                 # Encode after the state is durable: a ~80 min encode must not gate the
                 # commit, or the title reads REVIEW/file_exists after its file has moved.
                 if _encode_pending:
-                    # Captured here, in async context: the worker thread has no loop.
-                    _encode_loop = asyncio.get_running_loop()
-                    await asyncio.to_thread(
-                        encode_hook.after_organize,
-                        _encode_pending,
-                        context=_encode_context(job, disc_title),
-                        loop=_encode_loop,
-                    )
+                    await _encode_then_publish(_encode_pending, _encode_context(job, disc_title))
                     _encode_pending = None
                 await ws_manager.broadcast_title_update(
                     job_id,

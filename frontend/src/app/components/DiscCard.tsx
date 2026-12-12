@@ -804,7 +804,7 @@ const DiscCardComponent = React.forwardRef<HTMLDivElement, DiscCardProps>(
                     style={{
                       display: "grid",
                       // One row on wide cards; wraps into rows on phones (#967).
-                      gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(min(110px, 100%), 1fr))",
                       gap: 16,
                     }}
                   >
@@ -893,7 +893,7 @@ const DiscCardComponent = React.forwardRef<HTMLDivElement, DiscCardProps>(
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(3, 1fr)",
+                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
                       gap: 16,
                     }}
                   >
@@ -941,7 +941,7 @@ const DiscCardComponent = React.forwardRef<HTMLDivElement, DiscCardProps>(
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(2, 1fr)",
+                      gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                       gap: 16,
                     }}
                   >

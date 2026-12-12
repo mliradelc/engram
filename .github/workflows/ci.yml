@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # `enc-01d` is the integration line: features land there first and the
+    # cutover PR carries the accumulated work to main. Without it here, every
+    # PR into the integration line merged with no CI Gate at all (2026-12-11:
+    # #27, #33, #34 all landed unverified).
+    branches: [main, enc-01d]
   # Merge queue: GitHub builds a temporary `gh-readonly-queue/main/...` branch
   # (the PR squashed onto the latest main) and waits for the required "CI Gate"
   # check on it before landing. Without this trigger a queued PR waits forever.
