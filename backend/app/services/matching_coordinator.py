@@ -40,7 +40,7 @@ from app.core.episode_runtime import (
 from app.core.errors import MatchingError
 from app.core.languages import language_name
 from app.core.log_context import job_log_context
-from app.core.match_language import match_language_context
+from app.core.match_language import current_match_language, match_language_context
 from app.core.security import sanitize_log_value
 from app.database import async_session
 from app.matcher.audio_streams import (
@@ -1690,6 +1690,7 @@ class MatchingCoordinator:
                     ffmpeg_path=ffmpeg_path or "ffmpeg",
                     ffprobe_path=ffprobe_path_for(ffmpeg_path),
                     min_chars=MIN_TRANSCRIPT_CHARS,
+                    language_hint=current_match_language(),
                 )
             finally:
                 if acquired and self._match_semaphore is not None:

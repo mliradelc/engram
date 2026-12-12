@@ -5174,7 +5174,7 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
         return LLMMatchOutcome.failed("transcription_failed")
 
     from app.core.episode_namespace import namespace_context
-    from app.core.match_language import match_language_context
+    from app.core.match_language import current_match_language, match_language_context
 
     # The candidate episode list comes from season_episodes, so binding the job's
     # namespace offers (and answers in) TVDB numbering for a TVDB job.
@@ -5221,6 +5221,7 @@ async def _run_llm_match_for_title(*, title: "DiscTitle", job: "DiscJob") -> LLM
                 ffmpeg_path=ffmpeg_path or "ffmpeg",
                 ffprobe_path=ffprobe_path_for(ffmpeg_path),
                 min_chars=MIN_TRANSCRIPT_CHARS,
+                language_hint=current_match_language(),
             )
             if dialogue is not None:
                 transcript = dialogue.text

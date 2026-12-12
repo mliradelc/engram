@@ -11,12 +11,15 @@ All notable changes to Engram will be documented in this file.
   the dialogue out of the ripped file's first usable subtitle stream — converting text streams
   with ffmpeg, or OCR'ing DVD VobSub and Blu-ray PGS bitmaps — and hands that text to the AI
   matcher as its transcript. This reaches discs the English ASR plan refuses, such as a
-  Spanish-only DVD with Spanish SDH subtitles. The text is a query only: it is never written to
-  the reference corpus, the result is always a Review suggestion at 0.0 confidence, and when
-  nothing can be read the previous language-refusal and `subtitle_download_failed` behaviour is
-  unchanged. Bitmap OCR needs `tesseract`, which only the Docker image installs (Spanish data
-  included); the Windows and Linux binaries skip that stage unless `tesseract` is on `PATH`,
-  where text subtitle streams are still read.
+  non-English DVD whose only dialogue is in its own subtitles. The text is a query only: it is
+  never written to the reference corpus, the result is always a Review suggestion at 0.0
+  confidence, and when nothing can be read the previous language-refusal and
+  `subtitle_download_failed` behaviour is unchanged. Nothing is assumed about the language: a
+  stream is read in its own tagged language, else in the file's audio language, else in the
+  show's match language, and is skipped rather than OCR'd with unrelated data. Bitmap OCR needs
+  `tesseract`, which only the Docker image installs (Spanish, German, French, Italian, Japanese,
+  Portuguese and Dutch data, plus English from the base package); the Windows and Linux binaries
+  read text subtitle streams but skip OCR unless `tesseract` is on `PATH`.
 
 ## [0.47.0] - 2026-12-12
 

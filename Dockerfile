@@ -45,11 +45,10 @@ FROM python:3.11-slim-bookworm AS runtime
 # gosu (privilege drop). The toolchain inflates the image but is the cost of
 # keeping MakeMKV out of the published layers.
 #
-# tesseract backs the on-disc subtitle fallback (SPEC-052). Only the languages
-# listed below have traineddata in the image, plus English, which comes with the
-# base package; a stream in any other language is skipped with a warning, so
-# adding an entry to _TESSERACT_LANGS in app/matcher/embedded_subtitles.py also
-# means adding its tesseract-ocr-<lang> here.
+# tesseract backs the on-disc subtitle fallback (SPEC-052). These are the same
+# languages _TESSERACT_LANGS in app/matcher/embedded_subtitles.py maps (English
+# comes with the base package): a stream in a language without data here is
+# skipped with a warning, so adding an entry there means adding its package here.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libsndfile1 \
@@ -71,6 +70,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr-fra \
         tesseract-ocr-ita \
         tesseract-ocr-jpn \
+        tesseract-ocr-por \
+        tesseract-ocr-nld \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
