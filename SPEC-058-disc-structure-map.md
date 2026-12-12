@@ -582,6 +582,28 @@ German, the English-only copy does not — a real choice about what enters the l
 Animatrix stays silent (neither copy of any short has German, so the choice was never about the
 household's language) and `language_variant_of` is still annotated everywhere.
 
+**Revised 2026-12-12 — the preference is a ranking, and the original language ranks first.** The set
+test above is replaced by an ordered one. `order = [original_language] + preferred_audio_languages`
+(normalized, deduplicated, preference order kept; the original language is the movie's TMDB
+`original_language`, persisted on `DiscJob.content_language` by the feature resolver). Each copy
+scores `1`/`0` per entry of `order`, and scores compare lexicographically, so the first entry
+outweighs every later one together. Per variant group among feature candidates:
+
+1. **every copy scores the same** — nothing ranked is at stake: the group decides as if it were not
+   a variant (still annotated). For a two-copy group of one content this is the generic
+   multi-candidate review, since two copies share a runtime;
+2. **one language set scores strictly best** — its copy is picked without review; the others leave
+   the candidates and are tagged like any non-feature title (`extras_policy` applies);
+3. **two or more copies tie at the top with different language sets** — review, and the reason names
+   the tied copies and what each carries. This needs three copies or more: with two, a tie at the
+   top is case 1.
+
+With neither an original language nor a preference, every group holds the disc as in Phase 1.
+Worked: Barry Lyndon (`en`; `spa,eng,deu`) picks the international copy, The Animatrix (`ja`) picks
+the ten-track copy, and a Japanese film's `ja`-only copy beats an `en,es` copy. The decision is made
+on the ripped titles (`JobManager._resolve_movie_feature`), so the losing copy has already been read
+off the disc; deselecting it before the rip, or combining copies (§8c), are separate decisions.
+
 **Phase 3 measured early (DIE MAUS SPOTS NON-STOP, job 39 — a DVD).** Included because the fail-soft path
 and the DVD budget were both unknown:
 

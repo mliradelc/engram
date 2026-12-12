@@ -351,6 +351,7 @@ def select_movie_main_feature(
     structure: DiscStructure | None = None,
     scanned_titles: Sequence[TitleInfo] | None = None,
     preferred_audio_languages: Sequence[str] = (),
+    original_language: str | None = None,
 ) -> MainFeatureDecision:
     """Pick the main feature among a movie disc's titles.
 
@@ -369,12 +370,15 @@ def select_movie_main_feature(
     was not read; ``None`` gives exactly the decision this function made before
     the map existed. With a map, two consequences, both evidence only:
 
-    * candidates that are one content in different audio languages go to review
-      (before any feature is returned, ``prefer_runtime_cut`` included), so the
-      reviewer keeps the language they want instead of the runtime pick. With
-      ``preferred_audio_languages`` (the household's codes, already parsed by
-      ``parse_language_list``), only a group the choice affects holds the disc:
-      see :func:`variant_affects_preference`. Empty means every group holds;
+    * candidates that are one content in different audio languages are ranked
+      by :func:`rank_language_variant` against the title's ``original_language``
+      (TMDB) followed by ``preferred_audio_languages`` (the household's codes in
+      preference order, already parsed by ``parse_language_list``). A strictly
+      best copy wins without review; copies tied at the top with different
+      languages go to review (before any feature is returned,
+      ``prefer_runtime_cut`` included); copies that all rank the same decide as
+      if they were not variants. With neither an original language nor a
+      preference, every group goes to review, the decision before the ranking;
     * a review reason gains a note naming content playlists no scanned title
       accounts for (a possibly lost title). ``scanned_titles`` are every title
       the scan listed, ripped or not (defaults to ``titles``), so a bonus track
@@ -387,6 +391,7 @@ def select_movie_main_feature(
         prefer_runtime_cut=prefer_runtime_cut,
         check_language_variants=structure is not None,
         preferred_audio_languages=tuple(preferred_audio_languages),
+        original_language=original_language,
     )
     if structure is not None and decision.needs_review and decision.review_reason:
         gaps = coverage_gaps(structure, titles if scanned_titles is None else scanned_titles)
@@ -404,56 +409,94 @@ def _lost_playlist_warning(gaps: Sequence[PlaylistInfo]) -> str:
     )
 
 
-def variant_affects_preference(variant: LanguageVariant, preferred: Sequence[str]) -> bool:
-    """Whether keeping one copy over another changes what the household can hear.
+def language_preference_order(
+    original_language: str | None, preferred: Sequence[str]
+) -> tuple[str, ...]:
+    """The ranking a language variant is judged by: the original language, then the household's.
 
-    True when ``preferred`` is empty (no preference: every variant is a choice,
-    the behaviour before the preference existed), or when the group is mixed
-    with respect to it: at least one member carries ALL the preferred languages
-    and at least one does not. A group where every member, or no member, offers
-    them is a choice about other languages only. Codes compare through
-    ``normalize_language`` (``deu`` matches a stream stored as ``de``).
+    Codes are normalized (``deu`` and ``ger`` both become ``de``) and deduplicated
+    keeping the first position, so an English film with ``spa,eng,deu`` ranks
+    ``(en, es, de)``. Empty when neither is known.
     """
-    wanted = {normalize_language(code) or code for code in preferred}
-    if not wanted:
-        return True
-    offers = [
-        wanted <= {normalize_language(lang) for lang in member if lang}
-        for member in variant.languages
-    ]
-    return any(offers) and not all(offers)
+    order: list[str] = []
+    for code in (original_language, *preferred):
+        normalized = normalize_language(code)
+        if normalized and normalized not in order:
+            order.append(normalized)
+    return tuple(order)
 
 
-def _language_variant_review(
-    titles: list[TitleInfo],
-    candidates: list[TitleInfo],
-    variants: list[LanguageVariant],
-    preferred: Sequence[str] = (),
-) -> MainFeatureDecision:
-    """Review decision for feature candidates that differ only by audio language.
+def _member_languages(member: Sequence[str | None]) -> frozenset[str]:
+    return frozenset(n for n in (normalize_language(lang) for lang in member) if n)
 
-    Same shape as the multi-candidate review below: every candidate stays a
-    candidate and only non-candidates are extras, so nothing is dropped. With a
-    household preference the reason names it, so the reviewer knows why they
-    are asked.
+
+def variant_score(member: Sequence[str | None], order: Sequence[str]) -> tuple[int, ...]:
+    """One copy's score: 1 per entry of ``order`` it carries, compared lexicographically.
+
+    The first entry outweighs every later one together: a Japanese film's
+    ``ja``-only copy (1,0,0,0) beats an ``en,es`` copy (0,1,1,0).
     """
+    carried = _member_languages(member)
+    return tuple(1 if code in carried else 0 for code in order)
+
+
+@dataclass(frozen=True)
+class VariantRanking:
+    """A language variant group judged by a language order (SPEC-058 §8a).
+
+    Exactly one of three outcomes:
+
+    * ``even``: every copy scores the same; nothing in the order is at stake.
+    * ``tied``: two or more copies share the top score but carry different
+      languages; only the reviewer can choose.
+    * otherwise ``winners`` (the top-scoring copies, all carrying the same
+      languages) beat ``losers``.
+    """
+
+    variant: LanguageVariant
+    scores: tuple[tuple[int, ...], ...]
+    winners: tuple[int, ...]
+    losers: tuple[int, ...]
+    even: bool
+    tied: bool
+
+
+def rank_language_variant(variant: LanguageVariant, order: Sequence[str]) -> VariantRanking:
+    """Rank a variant group's copies by ``order`` (see :func:`language_preference_order`)."""
+    scores = tuple(variant_score(member, order) for member in variant.languages)
+    best = max(scores)
+    top = [i for i, score in enumerate(scores) if score == best]
+    even = len(top) == len(scores)
+    tied = not even and len({_member_languages(variant.languages[i]) for i in top}) > 1
+    winners = tuple(variant.title_indices[i] for i in top)
+    losers = () if even or tied else tuple(i for i in variant.title_indices if i not in winners)
+    return VariantRanking(variant, scores, winners, losers, even, tied)
+
+
+def _variant_languages(variants: Sequence[LanguageVariant]) -> list[str]:
+    """Every audio language the groups carry, in first-seen order."""
     languages: list[str] = []
     for variant in variants:
         for member in variant.languages:
             for lang in member:
                 if lang and lang not in languages:
                     languages.append(lang)
+    return languages
+
+
+def _member_label(languages: Sequence[str | None]) -> str:
+    distinct: list[str] = []
+    for lang in languages:
+        if lang and lang not in distinct:
+            distinct.append(lang)
+    return ", ".join(distinct) or "untagged audio"
+
+
+def _candidate_review(
+    titles: list[TitleInfo], candidates: list[TitleInfo], reason: str
+) -> MainFeatureDecision:
+    """Every candidate stays a candidate and only non-candidates are extras."""
     candidate_indices = [t.index for t in candidates]
-    reason = (
-        "This disc carries the same content in more than one language "
-        f"({', '.join(languages)}). Pick the copy to keep; nothing is discarded "
-        "automatically."
-    )
-    if preferred:
-        reason = (
-            f"{reason} Asked because only some copies carry your preferred audio "
-            f"language(s) ({', '.join(preferred)})."
-        )
     return MainFeatureDecision(
         feature_index=None,
         extra_indices=[t.index for t in titles if t.index not in candidate_indices],
@@ -461,6 +504,46 @@ def _language_variant_review(
         needs_review=True,
         review_reason=reason,
     )
+
+
+def _language_variant_review(
+    titles: list[TitleInfo],
+    candidates: list[TitleInfo],
+    variants: list[LanguageVariant],
+) -> MainFeatureDecision:
+    """Review for feature candidates that differ only by audio language, with no ranking.
+
+    The decision when neither the title's original language nor a household
+    preference is known. Same shape as the multi-candidate review: nothing is
+    dropped.
+    """
+    reason = (
+        "This disc carries the same content in more than one language "
+        f"({', '.join(_variant_languages(variants))}). Pick the copy to keep; "
+        "nothing is discarded automatically."
+    )
+    return _candidate_review(titles, candidates, reason)
+
+
+def _language_tie_review(
+    titles: list[TitleInfo],
+    candidates: list[TitleInfo],
+    ties: list[VariantRanking],
+    order: Sequence[str],
+) -> MainFeatureDecision:
+    """Review for copies the language ranking cannot separate; the reason names the tie."""
+    clauses = []
+    for ranking in ties:
+        by_index = dict(zip(ranking.variant.title_indices, ranking.variant.languages, strict=True))
+        clauses.append(
+            " and ".join(f"title {i} ({_member_label(by_index[i])})" for i in ranking.winners)
+        )
+    reason = (
+        "This disc carries the same content in more than one language, and your language "
+        f"ranking ({', '.join(order)}) cannot choose between {'; between '.join(clauses)}. "
+        "Pick the copy to keep; nothing is discarded automatically."
+    )
+    return _candidate_review(titles, candidates, reason)
 
 
 def mark_language_variants(titles: Sequence[TitleInfo]) -> list[LanguageVariant]:
@@ -488,6 +571,7 @@ def _select_movie_main_feature(
     prefer_runtime_cut: bool,
     check_language_variants: bool,
     preferred_audio_languages: tuple[str, ...] = (),
+    original_language: str | None = None,
 ) -> MainFeatureDecision:
     """The feature choice itself; see :func:`select_movie_main_feature`."""
     if not titles:
@@ -534,18 +618,26 @@ def _select_movie_main_feature(
     if len(candidates) == 1:
         return _single_feature(titles, candidates[0])
 
-    # SPEC-058: only with the disc's structure read, so a disc without it keeps
-    # today's decision. Same-language twins form no variant (C6). A variant the
-    # household preference is not at stake in decides as if it were not there
-    # (its titles stay annotated through mark_language_variants).
+    # SPEC-058 §8a: only with the disc's structure read, so a disc without it
+    # keeps today's decision. Same-language twins form no variant (C6). Each
+    # variant group is ranked by the original language then the household's:
+    # a tie at the top holds the disc, a strictly best copy drops the others
+    # from the candidates, an even group decides as if it were not there (its
+    # titles stay annotated through mark_language_variants either way).
     if check_language_variants:
-        variants = [
-            v
-            for v in find_language_variants(candidates)
-            if variant_affects_preference(v, preferred_audio_languages)
-        ]
-        if variants:
-            return _language_variant_review(titles, candidates, variants, preferred_audio_languages)
+        variants = find_language_variants(candidates)
+        order = language_preference_order(original_language, preferred_audio_languages)
+        if variants and not order:
+            return _language_variant_review(titles, candidates, variants)
+        rankings = [rank_language_variant(v, order) for v in variants]
+        ties = [r for r in rankings if r.tied]
+        if ties:
+            return _language_tie_review(titles, candidates, ties, order)
+        losers = {index for r in rankings for index in r.losers}
+        if losers:
+            candidates = [t for t in candidates if t.index not in losers]
+            if len(candidates) == 1:
+                return _single_feature(titles, candidates[0])
 
     if prefer_runtime_cut and runtime_minutes and runtime_minutes > 0:
         picked = _closest_distinct_cut(candidates, runtime_minutes)

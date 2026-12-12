@@ -200,10 +200,12 @@ class AppConfig(SQLModel, table=True):
         default=True, sa_column_kwargs={"server_default": text("1")}
     )
 
-    # Household audio languages, comma-separated codes ("deu,eng"); 639-2 or 639-1,
-    # compared through normalize_language. With a list, a disc carrying one content
-    # in several languages is held for review only when some copies carry ALL of
-    # them and others do not; "" holds every such disc (SPEC-058 variant policy).
+    # Household audio languages in preference order, comma-separated codes
+    # ("spa,eng,deu"); 639-2 or 639-1, compared through normalize_language. A disc
+    # carrying one content in several languages ranks its copies by the film's
+    # original language, then this list: the best copy wins without review, a tie
+    # at the top is held. "" with no original language known holds every such disc
+    # (SPEC-058 §8a variant policy).
     # DB/API-level setting, no UI field, like structure_capture_enabled.
     preferred_audio_languages: str = Field(
         default="", sa_column_kwargs={"server_default": text("''")}
