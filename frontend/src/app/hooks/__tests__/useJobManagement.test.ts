@@ -910,6 +910,8 @@ describe("encode retry / dismiss / override", () => {
     expect(got).toEqual(status);
     expect(calls.some((c) => c.url === `/api/encoding/override?file=${encodeURIComponent(failure.source)}`))
       .toBe(true);
+  });
+});
 
 describe("mergeRestTitles", () => {
   const title = (id: number, state: DiscTitle["state"]) =>
