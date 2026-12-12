@@ -137,8 +137,11 @@ Rules for `extract_on_disc_dialogue`:
      overlay onto a black canvas, `mpdecimate`, crop/scale, `negate`, `-fps_mode vfr`,
      output `fr_%04d.png`. Apply the proven recipe already recorded in the curator skill's
      `references/spanish-subtitles.md` §"Bitmap (VOBSUB/PGS) subtitles → text".
-   - OCR each frame with `tesseract <frame> stdout -l spa --psm 6`; keep non-blank unique
-     results in frame order, dedupe consecutive duplicates, join with newlines.
+   - OCR each frame with `tesseract <frame> stdout -l <lang> --psm 6`, where `<lang>` is
+     the stream's tagged language, else the file's audio language, else the caller's
+     language hint (the show's match language); a stream whose language maps to no
+     installed data is skipped rather than read with unrelated data. Keep non-blank
+     unique results in frame order, dedupe consecutive duplicates, join with newlines.
    - Accept only if cleaned text has >= `min_chars`; truncate to `max_chars` on a cue
      boundary (never mid-line).
    - Delete the temp directory on every exit path (`TemporaryDirectory` context manager).
@@ -192,6 +195,12 @@ No new fields. `Dockerfile` apt additions only:
 ```
         tesseract-ocr \
         tesseract-ocr-spa \
+        tesseract-ocr-deu \
+        tesseract-ocr-fra \
+        tesseract-ocr-ita \
+        tesseract-ocr-jpn \
+        tesseract-ocr-por \
+        tesseract-ocr-nld \
 ```
 
 ## 7. Correctness traps (these pass naive tests but corrupt state)
@@ -257,3 +266,32 @@ Implement, run the tests, fix your own failures, then `git add` and `git commit`
 `user.name 'Max'` in the repo before committing. In your final message state: what you
 changed, the exact test commands and their summary lines, and anything in this spec that
 was wrong.
+
+## 11. Review revisions (2026-12-12)
+
+Maintainer review of PR #979 asked for four changes; all are in this PR.
+
+1. **Log injection (CodeQL).** `codec_name` and `method` come from ffprobe's output on
+   the ripped file, so both pass through `sanitize_log_value` (`app/core/security.py`)
+   in the `[MATCH]` log lines, as the rest of the codebase does for disc-derived values.
+2. **Untagged stream, known but unmapped audio language — and no assumed default.**
+   §4's language rule is now strict and language-agnostic: a stream tagged with a
+   language is read only with that language; an untagged stream is read in the file's
+   audio language when that is one of `_TESSERACT_LANGS`, else in `language_hint` (the
+   language the show is matched in, which callers pass from
+   `current_match_language()`), and is **skipped** when neither maps. The former
+   Spanish default is gone: nothing is assumed about the language. Tests:
+   `TestOcrLanguageMapping`, plus the hint/ordering cases in `TestOcrLanguageSelection`.
+3. **Stream order follows the expected language.** A commentary or forced track can sit
+   before the main dialogue, so streams in the expected language (audio language, else
+   the hint) are tried first — for text and bitmap streams alike. Position and tag alone
+   still never *accept* a stream; `_accept` decides, as before.
+4. **ffmpeg resolution.** `extract_on_disc_dialogue` no longer relies on the bare names
+   being on `PATH`. Callers pass the configured `ffmpeg_path` (auto-detected when unset)
+   and take `ffprobe` from the same directory via `ffprobe_path_for`, falling back to the
+   bare name when the sibling is absent. Without this the feature was dead on Windows and
+   macOS installs that are not on `PATH`.
+5. **Housekeeping.** This document moved from the repo root to
+   `docs/superpowers/specs/`, `CHANGELOG.md` gained an `[Unreleased]` entry, and the
+   Dockerfile now installs data for every language `_TESSERACT_LANGS` maps (`por` and
+   `nld` were missing) with a note that the two lists move together.
