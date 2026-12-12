@@ -653,6 +653,34 @@ HDMV-parseable structure.
 
 ---
 
+## 8c. Later, opt-in — adding audio tracks to a title already filed (disc re-inserted)
+
+The principal's constraint: **no master files are kept.** The library copy is the only copy, so a
+language missed at rip time cannot be recovered from a backup — only by putting the disc back in.
+
+Design, when that task is taken up:
+
+1. **Recognise the disc** on insertion (content hash / volume label) and find both the completed job and
+   the title's filed library path (history + the encode marker, which records the source).
+2. **Know which tracks are missing** from the stored structure map: the group's copy that carries the
+   superset of languages names the playlist to rip; the per-title language lists say what the filed file
+   already has (`ffprobe` the library file rather than trusting the map).
+3. **Rip only that playlist's audio**, keeping all audio and subtitle tracks — never the video.
+4. **Join losslessly**: `ffmpeg -i filed.mkv -i ripped.mkv -map 0 -map 1:a -c copy`, adding only the
+   tracks whose language is missing. Safe *because of the map*: the group's content key guarantees both
+   playlists play the same clips, so timestamps align and nothing is re-encoded.
+5. **Never write the library from Engram.** The result goes to the curator's staging root and the curator
+   publishes the replacement, per the standing boundary law — the replaced file is the curator's action,
+   not Engram's.
+6. **Gated, never automatic**: a review naming the tracks to be added, the copy they come from and the
+   second read it costs (a 3-hour film is roughly another 40 minutes of drive time).
+
+Open questions this task inherits: whether an already-encoded copy (AV1/x265) keeps its extra track
+lossless (TrueHD/PCM is large) or transcodes it to match the encode; and how the encode hook reacts to a
+file that changes under it.
+
+---
+
 ## 9. Gates — what "done" means for each stage
 
 | Gate | Command | Expected |
