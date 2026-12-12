@@ -377,7 +377,13 @@ async def _seed_movie(job_dir, *, feature_details: str | None = None):
 
 
 def _library_files(library) -> list[str]:
-    return sorted(str(p.relative_to(library)) for p in library.rglob("*") if p.is_file())
+    """Library-relative file paths, always "/"-separated.
+
+    ``Path.relative_to`` yields "\\"-separated strings on Windows, while these
+    assertions are written in POSIX form (".../Extras/..."), so normalising here
+    keeps one contract for every call site instead of one fix per assertion.
+    """
+    return sorted(p.relative_to(library).as_posix() for p in library.rglob("*") if p.is_file())
 
 
 class TestMovieLoopIsNeverFiled:
@@ -418,7 +424,7 @@ class TestMovieLoopIsNeverFiled:
 
         extra = await _title(extra_id)
         assert extra.state == TitleState.COMPLETED
-        assert extra.organized_to and "/Extras/" in extra.organized_to
+        assert extra.organized_to and "/Extras/" in extra.organized_to.replace("\\", "/")
 
     async def test_conflict_answer_does_not_sweep_the_loop_into_extras(self, client, movie_env):
         # The feature is parked on a library conflict (rip-end FILE_EXISTS): its
