@@ -1,0 +1,2094 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Disc ripping and media organization with a reactive web dashboard">
+      
+      
+      
+        <link rel="canonical" href="https://jsakkos.github.io/engram/specs/SPEC-055-engram-auto-curate/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../engram.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+    
+    
+      
+        <title>SPEC-055 — Engram auto-curates and publishes (boundary law reversed) - Engram</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="cyan" data-md-color-accent="pink">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#spec-055-engram-auto-curates-and-publishes-boundary-law-reversed" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Engram" class="md-header__button md-logo" aria-label="Engram" data-md-component="logo">
+      
+  <img src="../../engram.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Engram
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              SPEC-055 — Engram auto-curates and publishes (boundary law reversed)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Jsakkos/engram" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Jsakkos/engram
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Engram" class="md-nav__button md-logo" aria-label="Engram" data-md-component="logo">
+      
+  <img src="../../engram.svg" alt="logo">
+
+    </a>
+    Engram
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Jsakkos/engram" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Jsakkos/engram
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/simulation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simulation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/dashboard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/import-watch-folder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Import Watch Folder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance & Hardware
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/linux-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux / macOS Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/review-queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Review Queue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/history/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Job History
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/contributing-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing Data
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guide/llm-episode-matcher/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM Episode Matcher
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-help/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Help
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deployment
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deployment
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker (Linux)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/state-machine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State Machine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/websocket/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WebSocket Protocol
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    REST Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data Models
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Development
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/subtitle-cache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Subtitle Cache Build
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/subtitle-cache-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Subtitle Cache Server Deployment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/brand/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Brand System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../development/fingerprint-privacy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fingerprint Network Privacy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changelog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#the-pipeline-the-principals-definition-2026-12-11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pipeline — the principal's definition (2026-12-11)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The pipeline — the principal&#39;s definition (2026-12-11)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#where-engram-stands-against-each-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where Engram stands against each step
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#problem" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Problem
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decision-the-boundary-law-is-reversed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decision — the boundary law is reversed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#switches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switches
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#trash-rules-backendappcoretrash_classifierpy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trash rules (backend/app/core/trash_classifier.py)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-curator-still-owns-the-transfer-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the curator still owns — the transfer list
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rollback" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rollback
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cutover-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cutover plan
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#acceptance-criteria-the-whole-cutover" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Acceptance criteria (the whole cutover)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#risks-and-open-questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Risks and open questions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#work-breakdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Work breakdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration-surface-nothing-hardcoded-per-principal-2026-12-11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration surface (nothing hardcoded, per principal 2026-12-11)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ai-ownership-and-supervision-principal-2026-12-11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AI ownership and supervision (principal, 2026-12-11)
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="spec-055-engram-auto-curates-and-publishes-boundary-law-reversed">SPEC-055 — Engram auto-curates and publishes (boundary law reversed)</h1>
+<blockquote>
+<p>Implemented across the <code>SPEC-056</code> commit series on <code>feat/review-copyright-loop-discard</code>
+(<code>a6493f2</code> … <code>70dea20</code>); this document keeps the plan's <code>SPEC-055</code> label. Where this doc and
+the code comments disagree, the code is authoritative and the comment is a typo.</p>
+<p><strong>Status 2026-12-11.</strong> Publishing is implemented behind switches, <code>auto_curate</code> defaults off, and
+the two-module split still runs: Engram rips/encodes into staging, CT104 curates and files. The
+principal's ruling is that <strong>Engram becomes the sole entity for the whole pipeline</strong> — rip,
+identify, curate, encode, publish — and the curator is retired, not merely kept as a fallback.
+The cutover plan, the work that transfer still needs and the acceptance gates are below; none of
+it is done yet.</p>
+</blockquote>
+<h2 id="the-pipeline-the-principals-definition-2026-12-11">The pipeline — the principal's definition (2026-12-11)</h2>
+<p>This is the workflow Engram must own end to end, in his words and order. Anything that is not
+Engram acting at one of these eight points is a temporary arrangement, not the design.</p>
+<ol>
+<li>Disc is inserted.</li>
+<li>Engram detects the disc.</li>
+<li>Checks whether there is enough space for the rip.
+   <strong>a.</strong> If yes, start ripping.
+   <strong>b.</strong> If not, first try to remove completed jobs still on the ripping drive. If there is still
+   not enough space, stop, flag it and send a Discord message.</li>
+<li>Start ripping the titles. The new feature — disc menu analysis — decides which titles are worth
+   saving: the main feature plus the extras.</li>
+<li>After ripping, ask for review; with no action from the principal, start automatically and check the
+   low-confidence titles with deep-ID.</li>
+<li>Start encoding according to the classifier.</li>
+<li><strong>Spanish rule.</strong> A title without any Spanish subtitle first translates from another language,
+   English first. If there is no subtitle at all, transcribe the audio (as has been done before).</li>
+<li>The encoded, classified media is moved into the Jellyfin library.</li>
+</ol>
+<h3 id="where-engram-stands-against-each-step">Where Engram stands against each step</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Step</th>
+<th>Engram today (verified on <code>enc-01d</code>)</th>
+<th>Gap</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1-2</td>
+<td>insert / detect</td>
+<td>drive detection and job creation are upstream behaviour</td>
+<td>none</td>
+</tr>
+<tr>
+<td>3a</td>
+<td>capacity gate</td>
+<td><code>job_manager.rip_capacity_refusal</code> → <code>required_rip_bytes()</code>: refuses unless the disk clears <code>max(ENGRAM_MIN_RIP_FREE_BYTES, ceil(1.10 × selected sizes) + 1 GiB)</code> (<code>job_manager.py:138-144</code>) — a max with headroom, not a sum (SPEC-052)</td>
+<td>none</td>
+</tr>
+<tr>
+<td>3b</td>
+<td>reclaim, then refuse</td>
+<td>reclaim exists only <strong>after</strong> a job finishes: <code>CleanupService.prune_verified_staging</code> prunes a job's staging once every file is verified on the NAS. Nothing reclaims at the refusal point</td>
+<td><strong>W7</strong> — on refusal, prune verified completed staging, re-measure and retry once; still short → stop + Discord with the numbers. The prune must stay behind the NAS-verification guard, or this deletes rips</td>
+</tr>
+<tr>
+<td>4</td>
+<td>title-worth analysis</td>
+<td>heuristics + catalogue, not menu reading: <code>trash_classifier</code> (copyright loop ≤ 15 min with 0 audio; trailer ≤ 4 min and two agreeing signals), <code>auto_curate</code> feature pick (cut nearest TMDB runtime), LLM trailer verdict over the transcript, pre-rip SKIP of loops and catalogue trailers, extras that follow their feature on publish</td>
+<td><strong>W9</strong> — no disc menu/structure parser exists (BD-J/DVD navigation). Confirm whether "menu analysis" means reading the disc's menus or the current catalogue+transcript analysis is what he intends</td>
+</tr>
+<tr>
+<td>5</td>
+<td>review with timeout, deep-ID on low confidence</td>
+<td><code>auto_curate_review_timeout_minutes</code> (default 180, <code>app_config.py:187-189</code>) auto-resolves a held movie using the machine's already-selected feature. <strong>TV reviews never time out</strong>: the tick requires <code>MOVIE</code> + <code>MOVIE_ALWAYS_REVIEW_REASON</code> (<code>job_manager.py:2728-2767</code>)</td>
+<td><strong>W8 (#20)</strong> deep-ID by that name does not exist, but chromaprint, ASR matching and the LLM fallback do — the gap is the curator's ladder; <strong>W12 (#30)</strong> TV auto-resolve</td>
+</tr>
+<tr>
+<td>6</td>
+<td>encode per classifier</td>
+<td><code>codec_classifier</code> + post-organize encode hook, hardware AV1 on Intel</td>
+<td>none</td>
+</tr>
+<tr>
+<td>7</td>
+<td>target-language rule (Spanish for this install)</td>
+<td><strong>not in Engram.</strong> ASR/Whisper exists for matching and trailer verdicts (<code>matcher/asr_*</code>, <code>transcription_prewarm</code>). Precise wording after the review: <code>.srt</code> files <em>are</em> written, but only into the matcher cache (downloads <code>subtitle_provider.py:441</code>, imports <code>manual_subtitle_import.py:209</code>); there is no <strong>generated</strong> subtitle, no sidecar beside published media, and no subtitle-text translation. The curator owns it today (its skill §5.7: on-disc Spanish wins, else translate, <code>es-419</code> sidecar, ASR transcript when no subtitle exists)</td>
+<td><strong>W3 (#18)</strong> — the biggest transfer: on-disc target language → else translate (English first) → else transcribe the audio → sidecar, all inside Engram. <strong>Configurable target language, not a Spanish branch in the code</strong></td>
+</tr>
+<tr>
+<td>8</td>
+<td>publish to the library</td>
+<td><code>library_publisher</code>: marker-gated, <code>.partial</code> + size check + atomic replace (<code>:143-149</code>), no overwrite, nothing deleted, gated by <code>ENGRAM_LIBRARY_PUBLISH_MOVIES</code>/<code>_TV</code> alone. Two caveats the review found: the copy verifies <strong>size only</strong>, not the marker's sha256 (<code>encode_hook.py:886-897</code> has the verifier); and "no re-filing" is <strong>movies-only</strong> — <code>_already_in_library</code> returns False for TV by design (<code>:89-96</code>)</td>
+<td><strong>W10 (#25)</strong> Jellyfin config + targeted refresh; <strong>W2 (#21)</strong> hash verification in the publisher; <strong>#28</strong> TV identity enforcement</td>
+</tr>
+</tbody>
+</table>
+<p>Read the table as the honest state: steps 1, 2, 3a, 6 and 8 work; step 4 is covered by analysis
+rather than menu reading; step 5 is half there; step 3b and step 7 are not there at all.</p>
+<h2 id="problem">Problem</h2>
+<p>The Engram → CT104 curator handoff has failed repeatedly and each failure is a full stop:</p>
+<ul>
+<li>The flat NAS encode directory (<code>ENGRAM_ENCODE_PUBLISH_DIR</code>) is keyed by basename, so extras
+  from different discs collide and overwrite one another.</li>
+<li>Passthrough <code>.engram-av1.json</code> markers make the curator's <code>validate-plan</code> fail with a
+  "file coverage mismatch".</li>
+<li>Movie jobs never called the encode hook, so every movie sat at <code>awaiting_encode</code>.</li>
+<li>A TV disc misclassified as <code>content_type: movie</code> opened no review gate and locked out every
+  corrective endpoint.</li>
+<li>Collecting an encode was still a manual, per-file plan even when the handoff worked.</li>
+</ul>
+<p>Patching the handoff piecemeal keeps the failure surface. This spec removes it for the
+identified/curated path: Engram identifies, selects the feature and extras, drops trash, and
+publishes finished encodes to Jellyfin itself.</p>
+<h2 id="decision-the-boundary-law-is-reversed">Decision — the boundary law is reversed</h2>
+<p>Old law (both <code>engram-ripper-ops</code> §1 and <code>disc-library-curator</code> §1), verbatim:</p>
+<blockquote>
+<p>"Anyways of who say what, only the encoded videos that where curated and identified can go to
+the jellyfin library. Engram only can rip, encode and left the media ready for the curator
+skill."</p>
+</blockquote>
+<p>New law:</p>
+<blockquote>
+<p>"Engram curates and identifies; only files with an encode record are published, never
+overwriting."</p>
+</blockquote>
+<p>The curator is <strong>legacy / rollback only</strong> until cutover is proven on two real discs. It must not
+re-file files that already exist under the Jellyfin root. The staging handoff folders stay (audit
+ledger rule R-3); nothing is deleted by this change.</p>
+<h2 id="switches">Switches</h2>
+<table>
+<thead>
+<tr>
+<th>Switch</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>auto_curate</code> (AppConfig / API)</td>
+<td><code>False</code></td>
+<td>Master opt-in for automatic feature/extras/trash decisions. Off = today's review-first behaviour.</td>
+</tr>
+<tr>
+<td><code>ENGRAM_LIBRARY_PUBLISH_MOVIES</code></td>
+<td>unset</td>
+<td>Jellyfin movies root (e.g. <code>/media/movies</code>). Unset = publishing disabled.</td>
+</tr>
+<tr>
+<td><code>ENGRAM_LIBRARY_PUBLISH_TV</code></td>
+<td>unset</td>
+<td>Jellyfin TV root (e.g. <code>/media/tv</code>). Unset = publishing disabled.</td>
+</tr>
+</tbody>
+</table>
+<p><code>auto_curate</code> gates <em>decisions</em>; the two env vars gate <em>publishing</em>. <strong>Correction (review
+2026-12-11):</strong> they are independent, and this paragraph used to claim otherwise. The publish path
+checks the env vars alone — <code>finalization_coordinator.py:131</code> → <code>library_publisher.is_enabled()</code>,
+which reads only <code>ENV_MOVIES</code>/<code>ENV_TV</code> — and <code>auto_curate</code> never appears in <code>library_publisher.py</code>.
+Setting the two roots publishes even with <code>auto_curate</code> off, which is a legitimate mode
+(<em>human-reviewed, then published</em>: the review-first workflow) and the one to run before the cutover.
+Publishing a file with no encode marker remains impossible by construction (<code>library_publisher</code> reads
+the marker first).</p>
+<h2 id="trash-rules-backendappcoretrash_classifierpy">Trash rules (<code>backend/app/core/trash_classifier.py</code>)</h2>
+<p>A title is trash only when every available signal agrees; otherwise it follows the normal
+feature/extras path, where review still catches it. Catalogue text is DATA — matched against a
+fixed pattern, never interpreted. The longest title on a disc is never trash.</p>
+<ul>
+<li><strong>Copyright loop</strong> — 0 audio streams while a sibling title has audio, and <code>0 &lt; duration ≤ 15 min</code>
+  (<code>COPYRIGHT_LOOP_MAX_SECONDS = 15 * 60</code>). An anti-piracy warning loop.</li>
+<li><strong>Trailer</strong> — <code>0 &lt; duration ≤ 4 min</code> (<code>TRAILER_MAX_SECONDS = 4 * 60</code>) AND either TheDiscDB tags
+  the title <code>Trailer</code>, or TheDiscDB tags it <code>Extra</code> <em>and</em> its catalogue name matches
+  <code>\b(trailers?|teasers?|tv spots?|previews?|sneak peeks?)\b</code> (case-insensitive). A trailer needs
+  two agreeing signals (duration + catalogue); a name alone is too weak.</li>
+<li><strong>Never trash</strong>: the longest title; anything TheDiscDB types <code>MainMovie</code> or <code>Episode</code>; a lone
+  title on a disc; a disc with no audio anywhere (that scan is blind, not a disc of silent loops).</li>
+<li><strong>Sink</strong>: pre-rip loops and catalogue trailers are <code>SKIP</code>ped before the rip. Post-rip trailers
+  (LLM verdict over the Whisper transcript) move to <code>&lt;rip&gt;/_discarded/</code>. Nothing is deleted. A
+  discarded title is recorded under <code>discard_reason</code> (<code>copyright_loop</code> | <code>trailer</code>) and is never
+  filed — not even as an extra. The allowlist is <code>trash_classifier.TRASH_CLASSES</code>, mirrored by
+  <code>routes.DiscardReason</code> and pinned by <code>tests/unit/test_discard_reason_allowlist.py</code>.</li>
+</ul>
+<h2 id="what-the-curator-still-owns-the-transfer-list">What the curator still owns — the transfer list</h2>
+<p>These three were "out of scope" while publishing was an experiment. Under the sole-entity ruling
+they are <strong>required work before CT104 can be decommissioned</strong>, each with an exit criterion:</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Today</th>
+<th>Exit criterion for Engram ownership</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Spanish subtitle pass (use an on-disc <code>es</code> track, else translate)</td>
+<td>curator</td>
+<td>An accepted Spanish track on every published title, or a <code>no_spanish</code> ledger row with the reason; verified on one disc with an es track and one without</td>
+</tr>
+<tr>
+<td>Supersede / upgrade of a legacy rip</td>
+<td>curator</td>
+<td>A re-rip of a title already in the library either replaces it under a recorded rule (resolution / codec / source) or is refused with the rule's name; verified on a deliberately inferior re-rip</td>
+</tr>
+<tr>
+<td>TV <code>featurettes/</code> naming (<code>&lt;series&gt;/featurettes/&lt;Title&gt;.mkv</code>, S00 only for a catalogued season-0 special)</td>
+<td>curator</td>
+<td>Featurettes from a TV disc land under <code>featurettes/</code> (or the decided S00 form) with no manual move</td>
+</tr>
+</tbody>
+</table>
+<p>Until all three are green <em>and</em> the phases below pass, the curator keeps writing and Engram's
+publish switches stay off.</p>
+<h2 id="rollback">Rollback</h2>
+<p>Unset <code>ENGRAM_LIBRARY_PUBLISH_MOVIES</code> and <code>ENGRAM_LIBRARY_PUBLISH_TV</code>, and set <code>auto_curate=false</code>.
+Engram reverts to organizing into its staging roots and the curator runs unchanged. The staging
+copies are never deleted by publishing, so a rollback loses nothing. This is exactly the phase-0
+state, so it stays available for the whole cutover: the safest rollback is the configuration that
+is already proven.</p>
+<h2 id="cutover-plan">Cutover plan</h2>
+<p>Phases are gated: a phase starts only when the previous one's acceptance criteria hold on the real
+library, not in tests. Staging roots and the R-3 audit folders stay for every phase; publishing
+never deletes anything.</p>
+<p><strong>Phase 0 — shadow (no writes).</strong> Publish switches unset, curator writes as today. For two discs
+(one movie, one TV), diff Engram's computed plan against what the curator actually filed: same
+feature choice, same folder names, same extras policy. A difference is a bug in Engram, and this is
+where it gets found — not in the library.</p>
+<p><em>Gate:</em> zero unexplained plan/file differences on both disc types.</p>
+<p><strong>Phase 1 — first real publish.</strong> <code>auto_curate=true</code>, both publish roots set, curator switched to
+read-only (it must not file while Engram does). One movie disc and one TV disc, each with a title
+already in the library, so the no-resubmission rule is exercised.</p>
+<p><em>Gate:</em> exactly one new title per disc; no existing file touched (<code>mtime</code> unchanged); marker
+present on every published file; no <code>_discarded/</code> file filed; ledger rows complete.</p>
+<p><strong>Phase 2 — steady state.</strong> Ten discs, mixed, unattended.</p>
+<p><em>Gate:</em> zero manual interventions, zero duplicate titles (TMDB id and title+year), zero overwrites,
+every published file traceable to a marker and a ledger row.</p>
+<p><strong>Phase 3 — absorb the transfer list.</strong> Spanish pass, supersede and featurettes naming, one PR
+each, tests plus one real disc each. These are the items that currently force two modules to exist.</p>
+<p><strong>Phase 4 — decommission.</strong> The curator's writer role comes out of its configuration; CT104 keeps a
+read-only audit role for 30 days (nothing but Engram writes into the library), then is retired.
+Both operational skills and the recorded boundary law are updated in the same step, because a stale
+"the curator is the only writer" note is how a second writer reappears.</p>
+<h2 id="acceptance-criteria-the-whole-cutover">Acceptance criteria (the whole cutover)</h2>
+<ul>
+<li>Every published file has an <code>.engram-av1.json</code> marker; publishing without a marker stays
+  impossible (<code>library_publisher</code> reads the marker first).</li>
+<li>No overwrite, ever: destination exists → refused and logged. <code>.partial</code> + size check + atomic
+  <code>os.replace</code> is already the mechanism; the test that counts is a real collision, not a unit test.</li>
+<li><strong>Integrity, not just size</strong>: the publisher verifies the marker's <code>published.sha256</code> before copying
+  (<code>encode_hook.py:886-897</code>). A same-size wrong-bytes file passes today's check, so a clobbered
+  encode reaches the library under the right name; hash verification is part of this cutover (#21).</li>
+<li>No re-submission: movies by TMDB id or normalised title+year, with no bypass. TV is protected by
+  exact path only today — series+season+episode identity is #28, and it is a precondition for
+  treating episodes as covered by this criterion.</li>
+<li>Nothing is deleted: <code>_discarded/</code> titles and staging copies survive publishing.</li>
+<li>One writer: during phases 1-3 the curator's filing is provably off (its logs show no write).</li>
+<li>Ledger row per published file: source staging path, marker, destination, bytes, timestamp.</li>
+</ul>
+<h2 id="risks-and-open-questions">Risks and open questions</h2>
+<ul>
+<li><strong>Two writers during the overlap</strong> is the failure mode that duplicates a whole library. The
+  curator going read-only is a precondition of phase 1, not cleanup afterwards.</li>
+<li><strong>NAS permissions</strong>: Engram runs as uid 1000 inside CT111 and must create the destination tree
+  under the movie and TV roots; probe with a write before phase 1.</li>
+<li><strong>Partial publish</strong> on a crash: <code>.partial</code> + size check + <code>os.replace</code> means a half file never
+  appears under the final name — verify it with a deliberately interrupted copy.</li>
+<li><strong>Answered (principal, 2026-12-11):</strong> a missing target-language track is published <strong>and flagged</strong>
+  in the ledger, never blocking (#18). A legacy rip is replaced only on an explicit order, under a
+  configurable ordered rule, with the old file archived to <code>_staging/superseded/&lt;UTC&gt;/</code> (#22). TV
+  re-submission is refused by series+season+episode (#28).</li>
+<li><strong>Still open (principal):</strong> is CT104 retired entirely, or does it keep a translation/audit role?
+  Publish notifications per file or per disc?</li>
+</ul>
+<h2 id="work-breakdown">Work breakdown</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Scope</th>
+<th>Verification</th>
+<th>Issue</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>W1</td>
+<td>publish hardening: collision proof, interrupted-copy proof, permission probe</td>
+<td>real disc + injected collision</td>
+<td>—</td>
+</tr>
+<tr>
+<td>W2</td>
+<td>ledger: one row per published file, written by Engram</td>
+<td>ledger vs library diff</td>
+<td>#21</td>
+</tr>
+<tr>
+<td>W3</td>
+<td>target-language rule (configurable; <code>es-419</code> on this install): on-disc target → translate (English first) → transcribe the audio → sidecar</td>
+<td>disc with the target track, disc with English only, disc with no usable subtitle, and the same build switched to another language</td>
+<td>#18</td>
+</tr>
+<tr>
+<td>W4</td>
+<td>supersede / upgrade rule — needs the Jellyfin item, not just the file; archive the displaced original first, abort before the swap on API failure</td>
+<td>deliberately inferior re-rip</td>
+<td>#22</td>
+</tr>
+<tr>
+<td>W5</td>
+<td>TV <code>featurettes/</code> naming + targeted refresh</td>
+<td>TV disc with extras</td>
+<td>#23</td>
+</tr>
+<tr>
+<td>W6</td>
+<td>curator read-only switch + decommission runbook</td>
+<td>phase 2 audit, then phase 4</td>
+<td>—</td>
+</tr>
+<tr>
+<td>W7</td>
+<td>reclaim before refusing: prune verified completed staging, re-measure, retry once, then stop + Discord</td>
+<td>a disc that only fits after the prune; a disc that fits after nothing</td>
+<td>#19</td>
+</tr>
+<tr>
+<td>W8</td>
+<td>deep-ID on low-confidence titles — port the curator's capability into Engram or retire it deliberately</td>
+<td>a deliberately mislabelled disc</td>
+<td>#20</td>
+</tr>
+<tr>
+<td>W9</td>
+<td>title-worth analysis: confirm what "disc menu analysis" means (menu/structure reading vs the existing catalogue + transcript analysis) and close the difference</td>
+<td>one movie disc and one TV disc with extras</td>
+<td>in progress elsewhere</td>
+</tr>
+<tr>
+<td>W10</td>
+<td>Jellyfin integration: server URL, API key, movies/series library paths, item lookup, targeted refresh, Overview write, delete-on-order. Traps: <code>is_safe_remote_url</code> rejects IP literals (<code>security.py:194-199</code>) so <code>jellyfin_url</code> needs the dashboard validator; movie lookup needs Jellyfin <code>ProviderIds</code>, not the <code>[tmdbid-N]</code> folder tag</td>
+<td>connect + lookup + refresh against the real server</td>
+<td>#25</td>
+</tr>
+<tr>
+<td>W11</td>
+<td>encode handoff keying: the flat publish dir is keyed by basename (<code>encode_hook.py:729</code>), so disc B clobbers disc A's encode and the size-only publisher then copies the wrong bytes under the right name</td>
+<td>two discs with an identically named extra both survive</td>
+<td>#29</td>
+</tr>
+<tr>
+<td>W12</td>
+<td>TV review auto-resolve: TV holds park forever (movie-only tick, <code>job_manager.py:2728-2767</code>)</td>
+<td>clear-feature TV disc resolves on timeout; ambiguous disc stays held</td>
+<td>#30</td>
+</tr>
+</tbody>
+</table>
+<p>Each item is its own PR with tests, stacked on this branch until it merges to <code>main</code>. The items with
+an issue number are filed on the fork repo as <code>enhancement</code> issues; they are converted into features
+when picked up, so the issue is the intake and this table is the plan. W1 and W6 stay here as
+verification and decommission work rather than feature requests, and W9 (pipeline step 4) is already
+being built in a separate session.</p>
+<p><strong>Review pass 2026-12-11</strong> (independent reviewer over this spec, the code and both skills) produced
+five corrections to the issue set (#18, #20, #21, #22, #23), one to #25, three previously unowned gaps
+(W11, W12 and TV identity under W4) and the corrections above to this document. The one that matters
+most for safety: publishing is gated by the env roots alone, not by <code>auto_curate</code>, so the cutover
+documentation must never imply that <code>auto_curate</code> off makes the library safe from writes.</p>
+<h2 id="configuration-surface-nothing-hardcoded-per-principal-2026-12-11">Configuration surface (nothing hardcoded, per principal 2026-12-11)</h2>
+<p>The pipeline must be portable to another installation, so every value that is specific to this
+household is a setting:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Used by</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>target_subtitle_language</code></td>
+<td>W3</td>
+<td><code>es-419</code> here, empty disables the rule</td>
+</tr>
+<tr>
+<td><code>target_subtitle_variants</code></td>
+<td>W3</td>
+<td><code>es</code>, <code>es-ES</code>, <code>es-419</code>, <code>spa</code></td>
+</tr>
+<tr>
+<td><code>subtitle_translation_source_preference</code></td>
+<td>W3</td>
+<td><code>en</code>, then any</td>
+</tr>
+<tr>
+<td><code>subtitle_style_guidance</code></td>
+<td>W3</td>
+<td>Latin-American Spanish style, as data</td>
+</tr>
+<tr>
+<td><code>jellyfin_url</code>, <code>jellyfin_api_key</code></td>
+<td>W10, W4, W5</td>
+<td>unset; key stored as a secret like <code>tmdb_api_key</code></td>
+</tr>
+<tr>
+<td><code>jellyfin_movies_library_path</code>, <code>jellyfin_tv_library_path</code></td>
+<td>W10, W4, W5</td>
+<td>unset; supersede the <code>ENGRAM_LIBRARY_PUBLISH_*</code> env vars as the source of truth</td>
+</tr>
+<tr>
+<td><code>jellyfin_movies_library_id</code>, <code>jellyfin_tv_library_id</code></td>
+<td>W10</td>
+<td>blank; resolved from the path</td>
+</tr>
+<tr>
+<td><code>jellyfin_scan_after_publish</code></td>
+<td>W10</td>
+<td><code>true</code></td>
+</tr>
+<tr>
+<td><code>supersede_policy</code>, <code>supersede_require_explicit_order</code></td>
+<td>W4</td>
+<td>ordered rule, explicit order required</td>
+</tr>
+<tr>
+<td><code>featurettes_naming</code>, <code>write_featurette_overviews</code></td>
+<td>W5</td>
+<td><code>featurettes/</code> form, Overviews off</td>
+</tr>
+</tbody>
+</table>
+<p>The test for "configurable" is not that the field exists: it is that changing it changes behaviour on
+the same build. W3 carries that as an acceptance criterion (same build, different language), and W4/W5
+carry it for the library paths and the API credentials.</p>
+<h2 id="ai-ownership-and-supervision-principal-2026-12-11">AI ownership and supervision (principal, 2026-12-11)</h2>
+<p><strong>Engram makes every AI call itself.</strong> The AI configuration lives in Engram's <code>AppConfig</code> —
+<code>ai_provider</code>, <code>ai_api_key</code>, <code>ai_model</code>, <code>ai_local_base_url</code>, <code>ai_custom_base_url</code>,
+<code>ai_identification_enabled</code>, <code>ai_episode_matching_enabled</code> (<code>backend/app/models/app_config.py:224-248</code>)
+— and Engram's own client issues the request (<code>core/ai_client.py</code>, consumed by
+<code>matcher/llm_episode_matcher.py</code>, <code>services/identification_coordinator.py</code>,
+<code>services/matching_coordinator.py</code>, <code>services/trash_sweeper.py</code>). Nothing proxies an AI call through
+Hermes, and no second copy of the key exists for pipeline use. This is already true in the code; it is
+written down here so no future work item reintroduces a middleman.</p>
+<p><strong>Hermes supervises.</strong> Its role is to audit finished jobs against the artefacts and file an issue when
+the result is unsatisfactory — one issue per defect class, with the job id, both artefacts and what
+would prove a fix. No silent repairs: the artefact is evidence, the issue is the remedy.</p>
+<table>
+<thead>
+<tr>
+<th>Audit check</th>
+<th>Passing evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>identity</td>
+<td>title, year, season/episode and TMDB id match the disc</td>
+</tr>
+<tr>
+<td>integrity</td>
+<td>published bytes match the marker's <code>published.sha256</code> (#21) — the publisher checks size only today</td>
+</tr>
+<tr>
+<td>language</td>
+<td>target-language sidecar present and non-empty, or a recorded reason (#18)</td>
+</tr>
+<tr>
+<td>completeness</td>
+<td>feature plus held extras present, nothing from <code>_discarded/</code>, no duplicate title or episode</td>
+</tr>
+<tr>
+<td>placement</td>
+<td>configured naming; TV extras under <code>&lt;series&gt;/featurettes/</code> (#23)</td>
+</tr>
+<tr>
+<td>stalls</td>
+<td>no job parked past its window in review, <code>awaiting_encode</code> or <code>encoding</code> (#30 for TV holds)</td>
+</tr>
+<tr>
+<td>encoder</td>
+<td>class recorded equals class produced; no zero-byte or oversized output</td>
+</tr>
+</tbody>
+</table>
+<p>Supervision is read-only by design: it may gather evidence and report, and may repeat operational
+recovery the principal has standing permission for (restart the container, clear a wedged encode,
+re-run a job) — but it never edits library content to make a result look right.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.expand", "navigation.top", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
