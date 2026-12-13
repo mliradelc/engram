@@ -7,6 +7,13 @@ name: Subtitle Cache Smoke
 #
 # This is the consumer-side counterpart to build-subtitle-cache.yml — that one
 # produces the artifact, this one verifies it survives the round trip.
+#
+# It validates the release the app actually downloads: the repo named in
+# precomputed_cache_base_url (backend/app/config.py), currently jsakkos/engram,
+# regardless of which repo runs this workflow. On a fork that means checking
+# the upstream release against the fork's main; a red run there is remediated
+# upstream (or by pointing precomputed_cache_base_url, and this workflow's
+# --repo, at a release the fork publishes itself).
 on:
   schedule:
     - cron: "0 13 * * *"  # 13:00 UTC daily (after typical evening uploads in US tz)
@@ -22,9 +29,12 @@ on:
     # If you land here on a red job after a CACHE_FORMAT_VERSION or vectorizer
     # config bump, that's expected — the live release was built against the
     # old code. Remediation is to rebuild and re-upload subtitle-cache-latest
-    # (run scripts/build_subtitle_cache.py locally with current main, then
-    # `gh release upload subtitle-cache-latest ... --clobber`), then re-run
-    # this workflow. NOT a code-revert situation.
+    # in the repo named by precomputed_cache_base_url (run
+    # scripts/build_subtitle_cache.py locally with current main, then
+    # `gh release upload subtitle-cache-latest ... --repo <that repo> --clobber`),
+    # then re-run this workflow. NOT a code-revert situation. On a fork that
+    # cannot write the upstream release, the red run means the fork's main has
+    # drifted from the upstream cache format.
     paths:
       # Deliberately does NOT include this YAML or scripts/validate_subtitle_cache.py
       # itself — a comment-only or formatting edit shouldn't trigger a validation
@@ -75,13 +85,18 @@ jobs:
         # seconds off the daily scheduled job.
         run: uv sync --no-dev --no-install-project
 
+      # --repo must be the repo in backend/app/config.py's
+      # precomputed_cache_base_url, NOT ${{ github.repository }}: the app
+      # downloads from there, and a fork hosts no subtitle-cache-latest release
+      # of its own ("release not found"). Pinned by
+      # tests/unit/test_subtitle_cache_smoke_workflow.py.
       - name: Download release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p /tmp/cache-smoke
           gh release download subtitle-cache-latest \
-            --repo "${{ github.repository }}" \
+            --repo "jsakkos/engram" \
             --pattern "engram-subtitle-cache.tar.gz" \
             --pattern "manifest.json" \
             --dir /tmp/cache-smoke
