@@ -187,3 +187,43 @@ def test_existing_movie_extras_are_not_republished(tmp_path, monkeypatch):
     }
     assert lp.publish_after_encode(str(extra_src), str(staging_lib), None, identity) is None
     assert not (jelly / "Film (2010) [tmdbid-42]" / "Extras").exists()
+
+
+def _shared_staging(tmp_path, monkeypatch):
+    """Both staging-library paths point at ONE shared root (this install)."""
+    staging = tmp_path / "engram_ripped"
+    movies_root = tmp_path / "jellyfin_movies"
+    tv_root = tmp_path / "jellyfin_tv"
+    monkeypatch.setenv(lp.ENV_MOVIES, str(movies_root))
+    monkeypatch.setenv(lp.ENV_TV, str(tv_root))
+    getattr(lp, "_fresh_movie_folders", set()).clear()
+    return staging, movies_root, tv_root
+
+
+def test_tv_episode_publishes_to_tv_root_when_both_staging_paths_are_shared(tmp_path, monkeypatch):
+    staging, movies_root, tv_root = _shared_staging(tmp_path, monkeypatch)
+    show = "Show (2010) [tmdbid-7]"
+    src = staging / show / "Season 01" / "Show - S01E01.mkv"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"raw" * 100)
+    enc = _encode(tmp_path, src, "ep")
+    identity = {"content_type": "tv", "detected_title": "Show", "tmdb_id": 7, "tmdb_year": 2010}
+    dest = lp.publish_after_encode(str(src), str(staging), str(staging), identity)
+    assert dest == tv_root / show / "Season 01" / "Show - S01E01.mkv"
+    assert dest.read_bytes() == enc.read_bytes()
+    assert not (movies_root / show).exists()
+
+
+def test_movie_still_publishes_to_movies_root_when_both_staging_paths_are_shared(
+    tmp_path, monkeypatch
+):
+    staging, movies_root, tv_root = _shared_staging(tmp_path, monkeypatch)
+    src = staging / "Film (2010)" / "Film (2010).mkv"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"raw" * 100)
+    enc = _encode(tmp_path, src, "film")
+    identity = {"content_type": "movie", "detected_title": "Film", "tmdb_id": 42, "tmdb_year": 2010}
+    dest = lp.publish_after_encode(str(src), str(staging), str(staging), identity)
+    assert dest == movies_root / "Film (2010)" / "Film (2010).mkv"
+    assert dest.read_bytes() == enc.read_bytes()
+    assert not (tv_root / "Film (2010)").exists()
