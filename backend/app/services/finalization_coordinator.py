@@ -133,13 +133,17 @@ async def _encode_then_publish(path: str, context: dict | None) -> None:
         from app.services.config_service import get_config as get_db_config
 
         cfg = await get_db_config()
-        await asyncio.to_thread(
+        library_dest = await asyncio.to_thread(
             library_publisher.publish_after_encode,
             path,
             cfg.library_movies_path,
             cfg.library_tv_path,
             context,
         )
+        if library_dest is not None:
+            await asyncio.to_thread(
+                encode_hook.delete_local_after_library_publish, Path(path), Path(library_dest)
+            )
     except Exception:  # noqa: BLE001 - publish is fail-open; the staging copy is untouched
         logger.exception(f"Library publish failed for {path}")
 
