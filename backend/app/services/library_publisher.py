@@ -46,9 +46,23 @@ def is_enabled() -> bool:
     return _env_root(ENV_MOVIES) is not None or _env_root(ENV_TV) is not None
 
 
-def _roots_for(src: Path, movies_lib: str | None, tv_lib: str | None) -> tuple[Path, Path] | None:
+def _roots_for(
+    src: Path,
+    movies_lib: str | None,
+    tv_lib: str | None,
+    content_type: str | None = None,
+) -> tuple[Path, Path] | None:
+    """The staging root ``src`` sits under, and the Jellyfin root to copy it to.
+
+    The two staging paths can be the SAME directory (one shared handoff root),
+    so the path alone cannot say whether a file is a movie or an episode. When
+    it cannot, the job's content type decides: a TV job prefers the TV pair.
+    """
     resolved = src.resolve(strict=False)
-    for lib, env in ((movies_lib, ENV_MOVIES), (tv_lib, ENV_TV)):
+    candidates = [(movies_lib, ENV_MOVIES), (tv_lib, ENV_TV)]
+    if str(content_type or "").strip().lower() == "tv":
+        candidates = [candidates[1], candidates[0]]
+    for lib, env in candidates:
         target = _env_root(env)
         if not lib or target is None:
             continue
@@ -116,7 +130,9 @@ def publish_after_encode(
     """Copy ``src_path``'s encode into the Jellyfin library; the destination or None."""
     try:
         src = Path(src_path)
-        roots = _roots_for(src, library_movies_path, library_tv_path)
+        roots = _roots_for(
+            src, library_movies_path, library_tv_path, (identity or {}).get("content_type")
+        )
         if roots is None:
             return None
         lib_root, publish_root = roots
