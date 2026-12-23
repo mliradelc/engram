@@ -883,6 +883,80 @@ def _delete_local_encode(dest: Path, published: PublishedEncode) -> None:
         _guarded_rmdir_if_empty(dest.parent, allowed, forbidden)
 
 
+def delete_local_after_library_publish(src: Path, library_dest: Path) -> bool:
+    """Delete the local encode once the library copy verifies byte-for-byte.
+
+    With ``ENGRAM_ENCODE_PUBLISH_DIR`` unset the library publish is the only
+    copy of the encode, so the file left under ``ENGRAM_ENCODE_STAGING`` would
+    sit there forever (``_publish_and_record`` deletes it only after a verified
+    NAS publish). Verify the library file against the local encode (size and
+    sha256), repoint the marker at the library copy (``av1`` + ``published``),
+    and only then delete the local file through the same staging-root guard.
+    Returns True when the local file was removed.
+    """
+    marker = _read_marker(src)
+    av1 = marker.get("av1")
+    if not av1:
+        return False  # passthrough: the staged source itself is the deliverable
+    local = Path(str(av1))
+    try:
+        local_res = local.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return False
+    if not _within(local_res, [_staging_dir()]) or not local_res.is_file():
+        return False
+    try:
+        size = local_res.stat().st_size
+        digest = _sha256_file(local_res)
+        dest = Path(library_dest)
+        if not dest.is_file() or dest.stat().st_size != size:
+            logger.error(
+                "Encoding hook: library copy %s does not match local encode %s (size); keeping local",
+                dest,
+                local_res,
+            )
+            return False
+        if _sha256_file(dest) != digest:
+            logger.error(
+                "Encoding hook: library copy %s does not match local encode %s (sha256); "
+                "keeping local",
+                dest,
+                local_res,
+            )
+            return False
+    except OSError:
+        logger.warning("Encoding hook: could not verify library copy for %s", src, exc_info=True)
+        return False
+    published = PublishedEncode(dest, size, digest)
+    if not _write_marker(
+        src,
+        dest,
+        marker.get("codec_class"),
+        forced=bool(marker.get("forced")),
+        published=published,
+    ):
+        logger.error(
+            "Encoding hook: marker for %s not written; keeping local encode %s",
+            src.name,
+            local_res,
+        )
+        return False
+    staging_root, libs = _config_paths()
+    allowed, forbidden = deletion_roots(staging_root, libs)
+    if not guarded_unlink(local_res, allowed, forbidden):
+        return False
+    logger.info(
+        "Encoding hook: deleted local encode %s (%d bytes, sha256 %s) after verified "
+        "library publish to %s",
+        local_res,
+        size,
+        digest,
+        dest,
+    )
+    _guarded_rmdir_if_empty(local_res.parent, allowed, forbidden)
+    return True
+
+
 def published_copy_verifies(marker: dict[str, Any]) -> bool:
     """True when the marker's ``published`` record still verifies on the NAS."""
     record = marker.get("published")
